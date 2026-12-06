@@ -1,4 +1,4 @@
-﻿plugins {
+plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -12,8 +12,8 @@ android {
         applicationId = "com.maheshgkraj.lockzone"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     buildTypes {
@@ -57,4 +57,10 @@ dependencies {
 
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+
+    // CameraX for silent Intruder Selfie capture
+    val cameraxVersion = "1.4.0"
+    implementation("androidx.camera:camera-core:")
+    implementation("androidx.camera:camera-camera2:")
+    implementation("androidx.camera:camera-lifecycle:")
 }

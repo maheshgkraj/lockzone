@@ -1,7 +1,8 @@
-﻿package com.maheshgkraj.lockzone
+package com.maheshgkraj.lockzone
 
 import android.Manifest
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -10,16 +11,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -195,7 +201,7 @@ fun LockZoneDashboard(
                             text = when {
                                 guestModeActive -> "Guest Hand-Over Mode ON"
                                 ZoneEvaluator.isInTrustedZone(context, prefs) -> "Trusted Wi-Fi Zone (Auto-Unlocked)"
-                                protectionActive -> "Protection Active • Health $healthScore%"
+                                protectionActive -> "Protection Active • Health %"
                                 else -> "Protection Paused"
                             },
                             fontSize = 12.sp,
@@ -226,13 +232,19 @@ fun LockZoneDashboard(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
                     icon = { Icon(Icons.Default.WifiLock, contentDescription = null) },
-                    label = { Text("Smart Modes") }
+                    label = { Text("Smart") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Default.CameraFront, contentDescription = null) },
+                    label = { Text("Security") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Default.HealthAndSafety, contentDescription = null) },
-                    label = { Text("Health ($healthScore%)") }
+                    label = { Text("Health") }
                 )
             }
         }
@@ -254,7 +266,8 @@ fun LockZoneDashboard(
                         }
                     }
                 )
-                2 -> ProtectionHealthTab(
+                2 -> SecurityVaultTab(prefs)
+                3 -> ProtectionHealthTab(
                     prefs = prefs,
                     onRefresh = { healthScore = ZoneEvaluator.calculateHealthScore(context) }
                 )
@@ -429,7 +442,7 @@ fun SmartModesTab(
                             prefs.addTrustedWifi(currentSsid)
                             trustedWifis = prefs.getTrustedWifiSsids()
                         }) {
-                            Text("+ Trust Current Wi-Fi ($currentSsid)")
+                            Text("+ Trust Current Wi-Fi ()")
                         }
                     }
 
@@ -459,13 +472,146 @@ fun SmartModesTab(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("• $ssid", fontWeight = FontWeight.Medium)
+                            Text("• ", fontWeight = FontWeight.Medium)
                             IconButton(onClick = {
                                 prefs.removeTrustedWifi(ssid)
                                 trustedWifis = prefs.getTrustedWifiSsids()
                             }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Remove")
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SecurityVaultTab(prefs: LockPrefs) {
+    val context = LocalContext.current
+    var selfieEnabled by remember { mutableStateOf(prefs.isIntruderSelfieEnabled) }
+    var hasCamPerm by remember { mutableStateOf(IntruderVault.hasCameraPermission(context)) }
+    var records by remember { mutableStateOf(IntruderVault.listRecords(context)) }
+
+    val camLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCamPerm = granted
+        if (granted) {
+            prefs.isIntruderSelfieEnabled = true
+            selfieEnabled = true
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Intruder Selfie", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Text(
+                                "Silently snaps a front-camera photo after 3 wrong PIN attempts.",
+                                fontSize = 13.sp,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                        Switch(
+                            checked = selfieEnabled && hasCamPerm,
+                            onCheckedChange = { wantEnable ->
+                                if (wantEnable && !hasCamPerm) {
+                                    camLauncher.launch(Manifest.permission.CAMERA)
+                                } else {
+                                    prefs.isIntruderSelfieEnabled = wantEnable
+                                    selfieEnabled = wantEnable
+                                }
+                            }
+                        )
+                    }
+                    if (!hasCamPerm) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(onClick = {
+                            camLauncher.launch(Manifest.permission.CAMERA)
+                        }) {
+                            Text("Grant Camera Permission")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Intruder Logs ()",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+                if (records.isNotEmpty()) {
+                    TextButton(onClick = {
+                        IntruderVault.clearAll(context)
+                        records = emptyList()
+                    }) {
+                        Text("Clear All", color = Color(0xFFF87171))
+                    }
+                }
+            }
+        }
+
+        if (records.isEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "No intruder attempts recorded yet.",
+                        modifier = Modifier.padding(16.dp),
+                        color = Color(0xFF94A3B8)
+                    )
+                }
+            }
+        } else {
+            items(records, key = { it.file.absolutePath }) { rec ->
+                val bitmap = remember(rec.file.absolutePath) {
+                    BitmapFactory.decodeFile(rec.file.absolutePath)?.asImageBitmap()
+                }
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = "Intruder photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(rec.appName, fontWeight = FontWeight.Bold)
+                            Text(rec.timestampText, fontSize = 12.sp, color = Color(0xFF94A3B8))
+                        }
+                        IconButton(onClick = {
+                            IntruderVault.deleteRecord(rec)
+                            records = IntruderVault.listRecords(context)
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete log")
                         }
                     }
                 }
@@ -517,7 +663,7 @@ fun ProtectionHealthTab(prefs: LockPrefs, onRefresh: () -> Unit) {
                     context.startActivity(
                         Intent(
                             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:${context.packageName}")
+                            Uri.parse("package:")
                         )
                     )
                 }
@@ -532,7 +678,7 @@ fun ProtectionHealthTab(prefs: LockPrefs, onRefresh: () -> Unit) {
                     context.startActivity(
                         Intent(
                             Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            Uri.parse("package:${context.packageName}")
+                            Uri.parse("package:")
                         )
                     )
                 }

@@ -1,4 +1,4 @@
-﻿package com.maheshgkraj.lockzone
+package com.maheshgkraj.lockzone
 
 import android.content.Intent
 import android.os.Bundle
@@ -36,6 +36,7 @@ class LockOverlayActivity : AppCompatActivity() {
     private lateinit var prefs: LockPrefs
     private var targetPkg: String = ""
     private var disablingGuestMode: Boolean = false
+    private var failedAttempts: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -55,11 +56,12 @@ class LockOverlayActivity : AppCompatActivity() {
         })
 
         val targetAppLabel = resolveAppLabel(targetPkg)
+        val displayTitle = if (disablingGuestMode) "Exit Guest Hand-Over Mode" else targetAppLabel
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 LockPinScreen(
-                    appTitle = if (disablingGuestMode) "Exit Guest Hand-Over Mode" else targetAppLabel,
+                    appTitle = displayTitle,
                     subtitle = if (prefs.isGuestModeActive && !disablingGuestMode)
                         "Guest Mode Active • Protected App"
                     else
@@ -67,9 +69,18 @@ class LockOverlayActivity : AppCompatActivity() {
                     showFingerprint = prefs.isBiometricEnabled && canUseBiometric(),
                     onPinSubmitted = { pin ->
                         if (prefs.verifyMasterPin(pin)) {
+                            failedAttempts = 0
                             onAuthenticated()
                             true
                         } else {
+                            failedAttempts++
+                            if (failedAttempts == 3 && prefs.isIntruderSelfieEnabled) {
+                                IntruderVault.captureSilentSelfie(
+                                    context = this,
+                                    lifecycleOwner = this,
+                                    targetAppName = displayTitle
+                                )
+                            }
                             false
                         }
                     },

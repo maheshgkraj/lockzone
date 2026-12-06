@@ -1,4 +1,4 @@
-﻿package com.maheshgkraj.lockzone
+package com.maheshgkraj.lockzone
 
 import android.content.Context
 import java.security.MessageDigest
@@ -28,6 +28,10 @@ class LockPrefs(context: Context) {
     var isBiometricEnabled: Boolean
         get() = prefs.getBoolean("biometric_enabled", true)
         set(value) = prefs.edit().putBoolean("biometric_enabled", value).apply()
+
+    var isIntruderSelfieEnabled: Boolean
+        get() = prefs.getBoolean("intruder_selfie_enabled", false)
+        set(value) = prefs.edit().putBoolean("intruder_selfie_enabled", value).apply()
 
     var relockTimeoutMs: Long
         get() = prefs.getLong("relock_timeout_ms", 0L)
