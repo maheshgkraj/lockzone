@@ -1,0 +1,286 @@
+﻿package com.maheshgkraj.lockzone
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.setContent
+import androidx.appcompat.app.AppCompatActivity
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+
+class LockOverlayActivity : AppCompatActivity() {
+
+    companion object {
+        const val EXTRA_TARGET_PKG = "target_pkg"
+        const val EXTRA_DISABLE_GUEST_MODE = "disable_guest_mode"
+    }
+
+    private lateinit var prefs: LockPrefs
+    private var targetPkg: String = ""
+    private var disablingGuestMode: Boolean = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = LockPrefs(this)
+        targetPkg = intent.getStringExtra(EXTRA_TARGET_PKG) ?: ""
+        disablingGuestMode = intent.getBooleanExtra(EXTRA_DISABLE_GUEST_MODE, false)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_HOME)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                startActivity(homeIntent)
+                finish()
+            }
+        })
+
+        val targetAppLabel = resolveAppLabel(targetPkg)
+
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                LockPinScreen(
+                    appTitle = if (disablingGuestMode) "Exit Guest Hand-Over Mode" else targetAppLabel,
+                    subtitle = if (prefs.isGuestModeActive && !disablingGuestMode)
+                        "Guest Mode Active • Protected App"
+                    else
+                        "Enter Master PIN or Use Fingerprint",
+                    showFingerprint = prefs.isBiometricEnabled && canUseBiometric(),
+                    onPinSubmitted = { pin ->
+                        if (prefs.verifyMasterPin(pin)) {
+                            onAuthenticated()
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                    onTriggerFingerprint = { launchBiometricPrompt() }
+                )
+            }
+        }
+
+        if (prefs.isBiometricEnabled && canUseBiometric()) {
+            launchBiometricPrompt()
+        }
+    }
+
+    private fun onAuthenticated() {
+        if (disablingGuestMode) {
+            prefs.isGuestModeActive = false
+            ContextCompat.startForegroundService(this, Intent(this, LockMonitorService::class.java))
+        } else if (targetPkg.isNotBlank()) {
+            LockMonitorService.markAppUnlocked(targetPkg)
+        }
+        finish()
+    }
+
+    private fun canUseBiometric(): Boolean {
+        val bm = BiometricManager.from(this)
+        return bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+                BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    private fun launchBiometricPrompt() {
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    super.onAuthenticationSucceeded(result)
+                    onAuthenticated()
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("LockZone Authentication")
+            .setSubtitle("Verify your identity to unlock")
+            .setNegativeButtonText("Use PIN")
+            .build()
+        prompt.authenticate(info)
+    }
+
+    private fun resolveAppLabel(pkg: String): String {
+        if (pkg.isBlank()) return "Protected App"
+        return try {
+            val info = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(info).toString()
+        } catch (_: Exception) {
+            pkg
+        }
+    }
+}
+
+@Composable
+fun LockPinScreen(
+    appTitle: String,
+    subtitle: String,
+    showFingerprint: Boolean,
+    onPinSubmitted: (String) -> Boolean,
+    onTriggerFingerprint: () -> Unit
+) {
+    var enteredPin by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = Color(0xFF0F172A)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1E293B)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = appTitle,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 14.sp,
+                    color = Color(0xFF94A3B8)
+                )
+
+                Spacer(modifier = Modifier.height(28.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    repeat(4) { idx ->
+                        val filled = idx < enteredPin.length
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (filled) Color(0xFF38BDF8) else Color(0xFF334155)
+                                )
+                        )
+                    }
+                }
+
+                if (errorMsg != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(text = errorMsg!!, color = Color(0xFFF87171), fontSize = 13.sp)
+                }
+            }
+
+            val rows = listOf(
+                listOf("1", "2", "3"),
+                listOf("4", "5", "6"),
+                listOf("7", "8", "9"),
+                listOf("FP", "0", "DEL")
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                rows.forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        row.forEach { key ->
+                            Box(
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (key == "FP" && !showFingerprint) Color.Transparent
+                                        else Color(0xFF1E293B)
+                                    )
+                                    .clickable(enabled = !(key == "FP" && !showFingerprint)) {
+                                        when (key) {
+                                            "DEL" -> {
+                                                if (enteredPin.isNotEmpty()) {
+                                                    enteredPin = enteredPin.dropLast(1)
+                                                    errorMsg = null
+                                                }
+                                            }
+                                            "FP" -> onTriggerFingerprint()
+                                            else -> {
+                                                if (enteredPin.length < 4) {
+                                                    enteredPin += key
+                                                    errorMsg = null
+                                                    if (enteredPin.length == 4) {
+                                                        val ok = onPinSubmitted(enteredPin)
+                                                        if (!ok) {
+                                                            errorMsg = "Incorrect PIN. Try again."
+                                                            enteredPin = ""
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                when (key) {
+                                    "DEL" -> Icon(
+                                        Icons.AutoMirrored.Filled.Backspace,
+                                        contentDescription = "Delete",
+                                        tint = Color.White
+                                    )
+                                    "FP" -> if (showFingerprint) {
+                                        Icon(
+                                            Icons.Default.Fingerprint,
+                                            contentDescription = "Fingerprint",
+                                            tint = Color(0xFF38BDF8),
+                                            modifier = Modifier.size(32.dp)
+                                        )
+                                    }
+                                    else -> Text(
+                                        text = key,
+                                        fontSize = 24.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}

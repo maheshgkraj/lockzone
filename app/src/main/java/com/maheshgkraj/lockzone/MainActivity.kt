@@ -1,0 +1,601 @@
+﻿package com.maheshgkraj.lockzone
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
+
+data class AppEntry(
+    val packageName: String,
+    val label: String
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val prefs = LockPrefs(this)
+        scheduleWatchdog()
+
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                var pinReady by remember { mutableStateOf(prefs.hasMasterPin()) }
+                if (!pinReady) {
+                    PinSetupScreen(
+                        onPinCreated = { newPin ->
+                            prefs.setMasterPin(newPin)
+                            prefs.isProtectionEnabled = true
+                            startMonitorService()
+                            pinReady = true
+                        }
+                    )
+                } else {
+                    LockZoneDashboard(
+                        prefs = prefs,
+                        onServiceToggle = { enabled ->
+                            prefs.isProtectionEnabled = enabled
+                            if (enabled) startMonitorService()
+                            else stopService(Intent(this, LockMonitorService::class.java))
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startMonitorService() {
+        ContextCompat.startForegroundService(this, Intent(this, LockMonitorService::class.java))
+    }
+
+    private fun scheduleWatchdog() {
+        val request = PeriodicWorkRequestBuilder<ServiceWatchdogWorker>(15, TimeUnit.MINUTES).build()
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "lockzone_watchdog",
+            ExistingPeriodicWorkPolicy.KEEP,
+            request
+        )
+    }
+}
+
+@Composable
+fun PinSetupScreen(onPinCreated: (String) -> Unit) {
+    var pin1 by remember { mutableStateOf("") }
+    var pin2 by remember { mutableStateOf("") }
+    var step by remember { mutableIntStateOf(1) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF0F172A)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                Icons.Default.Shield,
+                contentDescription = null,
+                tint = Color(0xFF38BDF8),
+                modifier = Modifier.size(56.dp)
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Welcome to LockZone",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = if (step == 1) "Create a 4-digit Master PIN" else "Confirm your 4-digit Master PIN",
+                color = Color(0xFF94A3B8)
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+
+            OutlinedTextField(
+                value = if (step == 1) pin1 else pin2,
+                onValueChange = { input ->
+                    val digits = input.filter { it.isDigit() }.take(4)
+                    if (step == 1) pin1 = digits else pin2 = digits
+                    error = null
+                },
+                label = { Text("4-Digit PIN") },
+                singleLine = true
+            )
+
+            if (error != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(text = error!!, color = Color(0xFFF87171))
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Button(
+                onClick = {
+                    if (step == 1) {
+                        if (pin1.length == 4) step = 2
+                        else error = "Enter 4 digits"
+                    } else {
+                        if (pin1 == pin2) onPinCreated(pin1)
+                        else {
+                            error = "PINs did not match. Try again."
+                            pin1 = ""
+                            pin2 = ""
+                            step = 1
+                        }
+                    }
+                }
+            ) {
+                Text(if (step == 1) "Next" else "Activate LockZone")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LockZoneDashboard(
+    prefs: LockPrefs,
+    onServiceToggle: (Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var protectionActive by remember { mutableStateOf(prefs.isProtectionEnabled) }
+    var guestModeActive by remember { mutableStateOf(prefs.isGuestModeActive) }
+    var healthScore by remember { mutableIntStateOf(ZoneEvaluator.calculateHealthScore(context)) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                healthScore = ZoneEvaluator.calculateHealthScore(context)
+                guestModeActive = prefs.isGuestModeActive
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("LockZone", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = when {
+                                guestModeActive -> "Guest Hand-Over Mode ON"
+                                ZoneEvaluator.isInTrustedZone(context, prefs) -> "Trusted Wi-Fi Zone (Auto-Unlocked)"
+                                protectionActive -> "Protection Active • Health $healthScore%"
+                                else -> "Protection Paused"
+                            },
+                            fontSize = 12.sp,
+                            color = if (guestModeActive) Color(0xFFFBBF24) else Color(0xFF38BDF8)
+                        )
+                    }
+                },
+                actions = {
+                    Switch(
+                        checked = protectionActive,
+                        onCheckedChange = {
+                            protectionActive = it
+                            onServiceToggle(it)
+                        }
+                    )
+                }
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { Icon(Icons.Default.Apps, contentDescription = null) },
+                    label = { Text("Apps") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.Default.WifiLock, contentDescription = null) },
+                    label = { Text("Smart Modes") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Default.HealthAndSafety, contentDescription = null) },
+                    label = { Text("Health ($healthScore%)") }
+                )
+            }
+        }
+    ) { padding ->
+        Box(modifier = Modifier.padding(padding)) {
+            when (selectedTab) {
+                0 -> AppsLockTab(prefs)
+                1 -> SmartModesTab(
+                    prefs = prefs,
+                    guestModeActive = guestModeActive,
+                    onGuestModeChanged = { active ->
+                        prefs.isGuestModeActive = active
+                        guestModeActive = active
+                        if (active) {
+                            prefs.isProtectionEnabled = true
+                            protectionActive = true
+                            LockMonitorService.clearAllUnlocks()
+                            onServiceToggle(true)
+                        }
+                    }
+                )
+                2 -> ProtectionHealthTab(
+                    prefs = prefs,
+                    onRefresh = { healthScore = ZoneEvaluator.calculateHealthScore(context) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AppsLockTab(prefs: LockPrefs) {
+    val context = LocalContext.current
+    var allApps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
+    var searchQuery by remember { mutableStateOf("") }
+    var lockedSet by remember { mutableStateOf(prefs.getLockedPackages()) }
+    var guestSet by remember { mutableStateOf(prefs.getGuestPackages()) }
+
+    LaunchedEffect(Unit) {
+        allApps = withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            pm.queryIntentActivities(mainIntent, 0)
+                .mapNotNull { ri ->
+                    val pkg = ri.activityInfo.packageName
+                    if (pkg == context.packageName) null
+                    else AppEntry(pkg, ri.loadLabel(pm).toString())
+                }
+                .distinctBy { it.packageName }
+                .sortedBy { it.label.lowercase() }
+        }
+    }
+
+    val filtered = remember(allApps, searchQuery) {
+        if (searchQuery.isBlank()) allApps
+        else allApps.filter { it.label.contains(searchQuery, ignoreCase = true) }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("Search installed apps...") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            singleLine = true
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Lock = Always Locked • Person Icon = Guest Hand-Over List",
+            fontSize = 12.sp,
+            color = Color(0xFF94A3B8)
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(filtered, key = { it.packageName }) { app ->
+                val isLocked = lockedSet.contains(app.packageName)
+                val isGuest = guestSet.contains(app.packageName)
+
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(app.label, fontWeight = FontWeight.SemiBold)
+                            Text(app.packageName, fontSize = 11.sp, color = Color(0xFF94A3B8))
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                prefs.toggleGuestPackage(app.packageName)
+                                guestSet = prefs.getGuestPackages()
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Default.PersonOff,
+                                    contentDescription = "Guest Mode Lock",
+                                    tint = if (isGuest) Color(0xFFFBBF24) else Color.Gray
+                                )
+                            }
+                            IconButton(onClick = {
+                                prefs.toggleLockedPackage(app.packageName)
+                                lockedSet = prefs.getLockedPackages()
+                            }) {
+                                Icon(
+                                    imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                    contentDescription = "Toggle Lock",
+                                    tint = if (isLocked) Color(0xFF38BDF8) else Color.Gray
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SmartModesTab(
+    prefs: LockPrefs,
+    guestModeActive: Boolean,
+    onGuestModeChanged: (Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    var trustedWifis by remember { mutableStateOf(prefs.getTrustedWifiSsids()) }
+    var manualSsid by remember { mutableStateOf("") }
+    val currentSsid = remember(trustedWifis) { ZoneEvaluator.getCurrentWifiSsid(context) }
+
+    val locationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Guest Hand-Over Mode", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Text(
+                                "Instantly locks all Guest & Locked apps before handing your phone to someone.",
+                                fontSize = 13.sp,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                        Switch(
+                            checked = guestModeActive,
+                            onCheckedChange = { onGuestModeChanged(it) }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Tip: Pull down your phone's Quick Settings shade and add the 'Guest Lock' tile for 1-tap activation from any screen.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF38BDF8)
+                    )
+                }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Trusted Wi-Fi Zones", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text(
+                        "Automatically pause App Lock when connected to your Home or Office Wi-Fi.",
+                        fontSize = 13.sp,
+                        color = Color(0xFF94A3B8)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    if (!ZoneEvaluator.hasLocationPermission(context)) {
+                        OutlinedButton(onClick = {
+                            locationLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                        }) {
+                            Text("Grant Location Permission to Detect Wi-Fi Name")
+                        }
+                    } else if (currentSsid != null) {
+                        Button(onClick = {
+                            prefs.addTrustedWifi(currentSsid)
+                            trustedWifis = prefs.getTrustedWifiSsids()
+                        }) {
+                            Text("+ Trust Current Wi-Fi ($currentSsid)")
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = manualSsid,
+                            onValueChange = { manualSsid = it },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text("Or enter Wi-Fi SSID...") },
+                            singleLine = true
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(onClick = {
+                            prefs.addTrustedWifi(manualSsid)
+                            trustedWifis = prefs.getTrustedWifiSsids()
+                            manualSsid = ""
+                        }) {
+                            Text("Add")
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    trustedWifis.forEach { ssid ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("• $ssid", fontWeight = FontWeight.Medium)
+                            IconButton(onClick = {
+                                prefs.removeTrustedWifi(ssid)
+                                trustedWifis = prefs.getTrustedWifiSsids()
+                            }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Remove")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ProtectionHealthTab(prefs: LockPrefs, onRefresh: () -> Unit) {
+    val context = LocalContext.current
+    val hasUsage = ZoneEvaluator.hasUsageStatsPermission(context)
+    val hasOverlay = ZoneEvaluator.hasOverlayPermission(context)
+    val hasBattery = ZoneEvaluator.isIgnoringBatteryOptimizations(context)
+    var relockChoice by remember { mutableLongStateOf(prefs.relockTimeoutMs) }
+
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { onRefresh() }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("Battery-Kill Guardian & Permissions", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text(
+                "Complete these steps so Android never stops LockZone in the background.",
+                fontSize = 13.sp,
+                color = Color(0xFF94A3B8)
+            )
+        }
+
+        item {
+            PermissionRow(
+                title = "1. Usage Access (Detect Opened Apps)",
+                granted = hasUsage,
+                onFix = {
+                    context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                }
+            )
+        }
+
+        item {
+            PermissionRow(
+                title = "2. Display Over Other Apps (Show Lock Screen)",
+                granted = hasOverlay,
+                onFix = {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                    )
+                }
+            )
+        }
+
+        item {
+            PermissionRow(
+                title = "3. Unrestricted Battery (Prevent OS Kill)",
+                granted = hasBattery,
+                onFix = {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                    )
+                }
+            )
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            item {
+                PermissionRow(
+                    title = "4. Foreground Service Notification",
+                    granted = true,
+                    onFix = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                )
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Relock Timing Rule", fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val options = listOf(
+                        0L to "Immediately on exit",
+                        -1L to "Until screen turns off",
+                        300_000L to "5 minutes grace period"
+                    )
+                    options.forEach { (ms, label) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            RadioButton(
+                                selected = relockChoice == ms,
+                                onClick = {
+                                    relockChoice = ms
+                                    prefs.relockTimeoutMs = ms
+                                }
+                            )
+                            Text(label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PermissionRow(title: String, granted: Boolean, onFix: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+            if (granted) {
+                Text("ACTIVE", color = Color(0xFF4ADE80), fontWeight = FontWeight.Bold)
+            } else {
+                Button(onClick = onFix) { Text("Enable") }
+            }
+        }
+    }
+}

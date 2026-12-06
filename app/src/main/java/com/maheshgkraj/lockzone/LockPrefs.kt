@@ -1,0 +1,75 @@
+﻿package com.maheshgkraj.lockzone
+
+import android.content.Context
+import java.security.MessageDigest
+
+class LockPrefs(context: Context) {
+    private val prefs = context.getSharedPreferences("lockzone_prefs", Context.MODE_PRIVATE)
+
+    fun hasMasterPin(): Boolean = prefs.getString("master_pin_hash", null) != null
+
+    fun setMasterPin(pin: String) {
+        prefs.edit().putString("master_pin_hash", hashPin(pin)).apply()
+    }
+
+    fun verifyMasterPin(pin: String): Boolean {
+        val saved = prefs.getString("master_pin_hash", null) ?: return false
+        return saved == hashPin(pin)
+    }
+
+    var isProtectionEnabled: Boolean
+        get() = prefs.getBoolean("protection_enabled", false)
+        set(value) = prefs.edit().putBoolean("protection_enabled", value).apply()
+
+    var isGuestModeActive: Boolean
+        get() = prefs.getBoolean("guest_mode_active", false)
+        set(value) = prefs.edit().putBoolean("guest_mode_active", value).apply()
+
+    var isBiometricEnabled: Boolean
+        get() = prefs.getBoolean("biometric_enabled", true)
+        set(value) = prefs.edit().putBoolean("biometric_enabled", value).apply()
+
+    var relockTimeoutMs: Long
+        get() = prefs.getLong("relock_timeout_ms", 0L)
+        set(value) = prefs.edit().putLong("relock_timeout_ms", value).apply()
+
+    fun getLockedPackages(): Set<String> =
+        prefs.getStringSet("locked_packages", emptySet())?.toSet() ?: emptySet()
+
+    fun toggleLockedPackage(pkg: String) {
+        val current = getLockedPackages().toMutableSet()
+        if (current.contains(pkg)) current.remove(pkg) else current.add(pkg)
+        prefs.edit().putStringSet("locked_packages", current).apply()
+    }
+
+    fun getGuestPackages(): Set<String> =
+        prefs.getStringSet("guest_packages", emptySet())?.toSet() ?: emptySet()
+
+    fun toggleGuestPackage(pkg: String) {
+        val current = getGuestPackages().toMutableSet()
+        if (current.contains(pkg)) current.remove(pkg) else current.add(pkg)
+        prefs.edit().putStringSet("guest_packages", current).apply()
+    }
+
+    fun getTrustedWifiSsids(): Set<String> =
+        prefs.getStringSet("trusted_wifis", emptySet())?.toSet() ?: emptySet()
+
+    fun addTrustedWifi(ssid: String) {
+        val clean = ssid.trim().removeSurrounding("\"")
+        if (clean.isEmpty()) return
+        val current = getTrustedWifiSsids().toMutableSet()
+        current.add(clean)
+        prefs.edit().putStringSet("trusted_wifis", current).apply()
+    }
+
+    fun removeTrustedWifi(ssid: String) {
+        val current = getTrustedWifiSsids().toMutableSet()
+        current.remove(ssid)
+        prefs.edit().putStringSet("trusted_wifis", current).apply()
+    }
+
+    private fun hashPin(pin: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(pin.toByteArray())
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+}
