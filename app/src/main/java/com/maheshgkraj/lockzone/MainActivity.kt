@@ -1,6 +1,8 @@
 package com.maheshgkraj.lockzone
 
 import android.Manifest
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -204,7 +206,7 @@ fun LockZoneDashboard(
                             text = when {
                                 guestModeActive -> "Guest Hand-Over Mode ON"
                                 ZoneEvaluator.isInTrustedZone(context, prefs) -> "Trusted Wi-Fi Zone (Auto-Unlocked)"
-                                protectionActive -> "Protection Active â€¢ Health %"
+                                protectionActive -> "Protection Active • Health $healthScore%"
                                 else -> "Protection Paused"
                             },
                             fontSize = 12.sp,
@@ -240,7 +242,7 @@ fun LockZoneDashboard(
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.CameraFront, contentDescription = null) },
+                    icon = { Icon(Icons.Default.Shield, contentDescription = null) },
                     label = { Text("Security") }
                 )
                 NavigationBarItem(
@@ -286,6 +288,7 @@ fun AppsLockTab(prefs: LockPrefs) {
     var searchQuery by remember { mutableStateOf("") }
     var lockedSet by remember { mutableStateOf(prefs.getLockedPackages()) }
     var guestSet by remember { mutableStateOf(prefs.getGuestPackages()) }
+    var safeSet by remember { mutableStateOf(prefs.getSafeSpacePackages()) }
 
     LaunchedEffect(Unit) {
         allApps = withContext(Dispatchers.IO) {
@@ -320,8 +323,8 @@ fun AppsLockTab(prefs: LockPrefs) {
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Lock = Always Locked â€¢ Person Icon = Guest Hand-Over List",
-            fontSize = 12.sp,
+            text = "Star = Kid-Safe Space • Person = Guest List • Lock = Always Locked",
+            fontSize = 11.sp,
             color = Color(0xFF94A3B8)
         )
         Spacer(modifier = Modifier.height(8.dp))
@@ -330,12 +333,13 @@ fun AppsLockTab(prefs: LockPrefs) {
             items(filtered, key = { it.packageName }) { app ->
                 val isLocked = lockedSet.contains(app.packageName)
                 val isGuest = guestSet.contains(app.packageName)
+                val isSafe = safeSet.contains(app.packageName)
 
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -345,6 +349,16 @@ fun AppsLockTab(prefs: LockPrefs) {
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                prefs.toggleSafeSpacePackage(app.packageName)
+                                safeSet = prefs.getSafeSpacePackages()
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Default.Star,
+                                    contentDescription = "Kid-Safe Space App",
+                                    tint = if (isSafe) Color(0xFF34D399) else Color.Gray
+                                )
+                            }
                             IconButton(onClick = {
                                 prefs.toggleGuestPackage(app.packageName)
                                 guestSet = prefs.getGuestPackages()
@@ -445,7 +459,7 @@ fun SmartModesTab(
                             prefs.addTrustedWifi(currentSsid)
                             trustedWifis = prefs.getTrustedWifiSsids()
                         }) {
-                            Text("+ Trust Current Wi-Fi ()")
+                            Text("+ Trust Current Wi-Fi ($currentSsid)")
                         }
                     }
 
@@ -475,7 +489,7 @@ fun SmartModesTab(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("â€¢ ", fontWeight = FontWeight.Medium)
+                            Text("• $ssid", fontWeight = FontWeight.Medium)
                             IconButton(onClick = {
                                 prefs.removeTrustedWifi(ssid)
                                 trustedWifis = prefs.getTrustedWifiSsids()
@@ -497,6 +511,10 @@ fun SecurityVaultTab(prefs: LockPrefs) {
     var hasCamPerm by remember { mutableStateOf(IntruderVault.hasCameraPermission(context)) }
     var records by remember { mutableStateOf(IntruderVault.listRecords(context)) }
 
+    var hasDecoy by remember { mutableStateOf(prefs.hasDecoyPin()) }
+    var decoyInput by remember { mutableStateOf("") }
+    var decoyMsg by remember { mutableStateOf<String?>(null) }
+
     val camLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -511,6 +529,81 @@ fun SecurityVaultTab(prefs: LockPrefs) {
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Card 1: Decoy / Kid-Safe Profile
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Decoy / Kid-Safe PIN", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Text(
+                                "Entering this secondary PIN opens a restricted Kid-Safe launcher with only Starred apps.",
+                                fontSize = 13.sp,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                        if (hasDecoy) {
+                            Text("ACTIVE", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = decoyInput,
+                            onValueChange = { decoyInput = it.filter { c -> c.isDigit() }.take(4); decoyMsg = null },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text(if (hasDecoy) "New 4-digit Decoy PIN" else "Set 4-digit Decoy PIN") },
+                            singleLine = true
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(onClick = {
+                            when {
+                                decoyInput.length != 4 -> decoyMsg = "Enter 4 digits"
+                                prefs.verifyMasterPin(decoyInput) -> decoyMsg = "Must differ from Master PIN"
+                                else -> {
+                                    prefs.setDecoyPin(decoyInput)
+                                    hasDecoy = true
+                                    decoyInput = ""
+                                    decoyMsg = "Decoy PIN saved!"
+                                }
+                            }
+                        }) {
+                            Text("Save")
+                        }
+                    }
+
+                    if (decoyMsg != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(decoyMsg!!, fontSize = 12.sp, color = Color(0xFF38BDF8))
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            context.startActivity(Intent(context, SafeSpaceActivity::class.java))
+                        }) {
+                            Text("Launch Kid-Safe Space Now")
+                        }
+                        if (hasDecoy) {
+                            TextButton(onClick = {
+                                prefs.clearDecoyPin()
+                                hasDecoy = false
+                                decoyMsg = "Decoy PIN removed"
+                            }) {
+                                Text("Disable", color = Color(0xFFF87171))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Card 2: Intruder Selfie
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -551,6 +644,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
+        // Card 3: Intruder Logs
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -558,7 +652,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "Intruder Logs ()",
+                    "Intruder Logs (${records.size})",
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp
                 )
@@ -666,7 +760,7 @@ fun ProtectionHealthTab(prefs: LockPrefs, onRefresh: () -> Unit) {
                     context.startActivity(
                         Intent(
                             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:")
+                            Uri.parse("package:${context.packageName}")
                         )
                     )
                 }
@@ -681,7 +775,7 @@ fun ProtectionHealthTab(prefs: LockPrefs, onRefresh: () -> Unit) {
                     context.startActivity(
                         Intent(
                             Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            Uri.parse("package:")
+                            Uri.parse("package:${context.packageName}")
                         )
                     )
                 }
@@ -766,16 +860,17 @@ fun PermissionRow(title: String, granted: Boolean, onFix: () -> Unit) {
         }
     }
 }
-fun openOemBatterySettings(context: android.content.Context) {
+
+fun openOemBatterySettings(context: Context) {
     val candidates = listOf(
         Intent().setComponent(
-            android.content.ComponentName(
+            ComponentName(
                 "com.vivo.abe",
                 "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity"
             )
         ),
         Intent().setComponent(
-            android.content.ComponentName(
+            ComponentName(
                 "com.iqoo.powersaving",
                 "com.iqoo.powersaving.PowerSavingManagerActivity"
             )

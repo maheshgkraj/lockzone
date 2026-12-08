@@ -127,6 +127,19 @@ class LockMonitorService : Service() {
     }
 
     private fun evaluateAndLockIfNeeded(targetPkg: String) {
+        // Priority 1: Kid-Safe / Decoy Mode — only whitelisted safe apps may open
+        if (prefs.isSafeSpaceActive) {
+            val allowedSafe = prefs.getSafeSpacePackages()
+            if (allowedSafe.contains(targetPkg)) return
+            // Redirect back to SafeSpaceActivity if user exits an allowed app
+            val safeIntent = Intent(this, SafeSpaceActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            startActivity(safeIntent)
+            return
+        }
+
+        // Priority 2: Guest Mode vs Standard Mode
         val isGuest = prefs.isGuestModeActive
         val shouldLock = if (isGuest) {
             prefs.getGuestPackages().contains(targetPkg) || prefs.getLockedPackages().contains(targetPkg)
@@ -180,6 +193,7 @@ class LockMonitorService : Service() {
             PendingIntent.FLAG_IMMUTABLE
         )
         val statusText = when {
+            prefs.isSafeSpaceActive -> "Kid-Safe Space ACTIVE • Restricted launcher"
             prefs.isGuestModeActive -> "Guest Hand-Over Mode ACTIVE • Sensitive apps locked"
             ZoneEvaluator.isInTrustedZone(this, prefs) -> "Trusted Wi-Fi Zone • Auto-unlocked"
             else -> "Smart App Protection Active"

@@ -31,11 +31,13 @@ class LockOverlayActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_TARGET_PKG = "target_pkg"
         const val EXTRA_DISABLE_GUEST_MODE = "disable_guest_mode"
+        const val EXTRA_EXIT_SAFE_SPACE = "exit_safe_space"
     }
 
     private lateinit var prefs: LockPrefs
     private var targetPkg: String = ""
     private var disablingGuestMode: Boolean = false
+    private var exitingSafeSpace: Boolean = false
     private var failedAttempts: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -43,9 +45,14 @@ class LockOverlayActivity : AppCompatActivity() {
         prefs = LockPrefs(this)
         targetPkg = intent.getStringExtra(EXTRA_TARGET_PKG) ?: ""
         disablingGuestMode = intent.getBooleanExtra(EXTRA_DISABLE_GUEST_MODE, false)
+        exitingSafeSpace = intent.getBooleanExtra(EXTRA_EXIT_SAFE_SPACE, false)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (exitingSafeSpace) {
+                    finish()
+                    return
+                }
                 val homeIntent = Intent(Intent.ACTION_MAIN).apply {
                     addCategory(Intent.CATEGORY_HOME)
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
@@ -56,32 +63,45 @@ class LockOverlayActivity : AppCompatActivity() {
         })
 
         val targetAppLabel = resolveAppLabel(targetPkg)
-        val displayTitle = if (disablingGuestMode) "Exit Guest Hand-Over Mode" else targetAppLabel
+        val displayTitle = when {
+            exitingSafeSpace -> "Exit Kid & Guest Safe Space"
+            disablingGuestMode -> "Exit Guest Hand-Over Mode"
+            else -> targetAppLabel
+        }
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 LockPinScreen(
                     appTitle = displayTitle,
-                    subtitle = if (prefs.isGuestModeActive && !disablingGuestMode)
-                        "Guest Mode Active â€¢ Protected App"
-                    else
-                        "Enter Master PIN or Use Fingerprint",
+                    subtitle = when {
+                        exitingSafeSpace -> "Master PIN or Fingerprint Required"
+                        prefs.isGuestModeActive && !disablingGuestMode -> "Guest Mode Active • Protected App"
+                        else -> "Enter PIN or Use Fingerprint"
+                    },
                     showFingerprint = prefs.isBiometricEnabled && canUseBiometric(),
                     onPinSubmitted = { pin ->
-                        if (prefs.verifyMasterPin(pin)) {
-                            failedAttempts = 0
-                            onAuthenticated()
-                            true
-                        } else {
-                            failedAttempts++
-                            if (failedAttempts == 3 && prefs.isIntruderSelfieEnabled) {
-                                IntruderVault.captureSilentSelfie(
-                                    context = this,
-                                    lifecycleOwner = this,
-                                    targetAppName = displayTitle
-                                )
+                        when {
+                            prefs.verifyMasterPin(pin) -> {
+                                failedAttempts = 0
+                                onMasterAuthenticated()
+                                true
                             }
-                            false
+                            !exitingSafeSpace && !disablingGuestMode && prefs.verifyDecoyPin(pin) -> {
+                                failedAttempts = 0
+                                onDecoyAuthenticated()
+                                true
+                            }
+                            else -> {
+                                failedAttempts++
+                                if (failedAttempts == 3 && prefs.isIntruderSelfieEnabled) {
+                                    IntruderVault.captureSilentSelfie(
+                                        context = this,
+                                        lifecycleOwner = this,
+                                        targetAppName = displayTitle
+                                    )
+                                }
+                                false
+                            }
                         }
                     },
                     onTriggerFingerprint = { launchBiometricPrompt() }
@@ -99,13 +119,31 @@ class LockOverlayActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun onAuthenticated() {
-        if (disablingGuestMode) {
-            prefs.isGuestModeActive = false
-            ContextCompat.startForegroundService(this, Intent(this, LockMonitorService::class.java))
-        } else if (targetPkg.isNotBlank()) {
-            LockMonitorService.markAppUnlocked(targetPkg)
+    private fun onMasterAuthenticated() {
+        when {
+            exitingSafeSpace -> {
+                prefs.isSafeSpaceActive = false
+                ContextCompat.startForegroundService(this, Intent(this, LockMonitorService::class.java))
+            }
+            disablingGuestMode -> {
+                prefs.isGuestModeActive = false
+                ContextCompat.startForegroundService(this, Intent(this, LockMonitorService::class.java))
+            }
+            targetPkg.isNotBlank() -> {
+                LockMonitorService.markAppUnlocked(targetPkg)
+            }
         }
+        finish()
+    }
+
+    private fun onDecoyAuthenticated() {
+        prefs.isSafeSpaceActive = true
+        prefs.isProtectionEnabled = true
+        ContextCompat.startForegroundService(this, Intent(this, LockMonitorService::class.java))
+        val safeIntent = Intent(this, SafeSpaceActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        startActivity(safeIntent)
         finish()
     }
 
@@ -123,7 +161,7 @@ class LockOverlayActivity : AppCompatActivity() {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     super.onAuthenticationSucceeded(result)
-                    onAuthenticated()
+                    onMasterAuthenticated()
                 }
             }
         )

@@ -17,6 +17,21 @@ class LockPrefs(context: Context) {
         return saved == hashPin(pin)
     }
 
+    fun hasDecoyPin(): Boolean = prefs.getString("decoy_pin_hash", null) != null
+
+    fun setDecoyPin(pin: String) {
+        prefs.edit().putString("decoy_pin_hash", hashPin(pin)).apply()
+    }
+
+    fun clearDecoyPin() {
+        prefs.edit().remove("decoy_pin_hash").apply()
+    }
+
+    fun verifyDecoyPin(pin: String): Boolean {
+        val saved = prefs.getString("decoy_pin_hash", null) ?: return false
+        return saved == hashPin(pin)
+    }
+
     var isProtectionEnabled: Boolean
         get() = prefs.getBoolean("protection_enabled", false)
         set(value) = prefs.edit().putBoolean("protection_enabled", value).apply()
@@ -24,6 +39,10 @@ class LockPrefs(context: Context) {
     var isGuestModeActive: Boolean
         get() = prefs.getBoolean("guest_mode_active", false)
         set(value) = prefs.edit().putBoolean("guest_mode_active", value).apply()
+
+    var isSafeSpaceActive: Boolean
+        get() = prefs.getBoolean("safe_space_active", false)
+        set(value) = prefs.edit().putBoolean("safe_space_active", value).apply()
 
     var isBiometricEnabled: Boolean
         get() = prefs.getBoolean("biometric_enabled", true)
@@ -53,6 +72,15 @@ class LockPrefs(context: Context) {
         val current = getGuestPackages().toMutableSet()
         if (current.contains(pkg)) current.remove(pkg) else current.add(pkg)
         prefs.edit().putStringSet("guest_packages", current).apply()
+    }
+
+    fun getSafeSpacePackages(): Set<String> =
+        prefs.getStringSet("safe_space_packages", emptySet())?.toSet() ?: emptySet()
+
+    fun toggleSafeSpacePackage(pkg: String) {
+        val current = getSafeSpacePackages().toMutableSet()
+        if (current.contains(pkg)) current.remove(pkg) else current.add(pkg)
+        prefs.edit().putStringSet("safe_space_packages", current).apply()
     }
 
     fun getTrustedWifiSsids(): Set<String> =
