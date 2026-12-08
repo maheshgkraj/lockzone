@@ -183,6 +183,9 @@ fun LockZoneDashboard(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                if (prefs.isProtectionEnabled) {
+                    ContextCompat.startForegroundService(context, Intent(context, LockMonitorService::class.java))
+                }
                 healthScore = ZoneEvaluator.calculateHealthScore(context)
                 guestModeActive = prefs.isGuestModeActive
             }
@@ -201,7 +204,7 @@ fun LockZoneDashboard(
                             text = when {
                                 guestModeActive -> "Guest Hand-Over Mode ON"
                                 ZoneEvaluator.isInTrustedZone(context, prefs) -> "Trusted Wi-Fi Zone (Auto-Unlocked)"
-                                protectionActive -> "Protection Active • Health %"
+                                protectionActive -> "Protection Active â€¢ Health %"
                                 else -> "Protection Paused"
                             },
                             fontSize = 12.sp,
@@ -317,7 +320,7 @@ fun AppsLockTab(prefs: LockPrefs) {
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Lock = Always Locked • Person Icon = Guest Hand-Over List",
+            text = "Lock = Always Locked â€¢ Person Icon = Guest Hand-Over List",
             fontSize = 12.sp,
             color = Color(0xFF94A3B8)
         )
@@ -472,7 +475,7 @@ fun SmartModesTab(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("• ", fontWeight = FontWeight.Medium)
+                            Text("â€¢ ", fontWeight = FontWeight.Medium)
                             IconButton(onClick = {
                                 prefs.removeTrustedWifi(ssid)
                                 trustedWifis = prefs.getTrustedWifiSsids()
@@ -698,6 +701,24 @@ fun ProtectionHealthTab(prefs: LockPrefs, onRefresh: () -> Unit) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
+                    Text("Vivo / Xiaomi / Oppo Extra Protection", fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "On Vivo Funtouch OS, tap 'Allow background usage' text and choose Unrestricted, then enable High Background Power & Autostart.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF94A3B8)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(onClick = { openOemBatterySettings(context) }) {
+                        Text("Open OEM Battery & Autostart Settings")
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
                     Text("Relock Timing Rule", fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(8.dp))
                     val options = listOf(
@@ -742,6 +763,31 @@ fun PermissionRow(title: String, granted: Boolean, onFix: () -> Unit) {
             } else {
                 Button(onClick = onFix) { Text("Enable") }
             }
+        }
+    }
+}
+fun openOemBatterySettings(context: android.content.Context) {
+    val candidates = listOf(
+        Intent().setComponent(
+            android.content.ComponentName(
+                "com.vivo.abe",
+                "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity"
+            )
+        ),
+        Intent().setComponent(
+            android.content.ComponentName(
+                "com.iqoo.powersaving",
+                "com.iqoo.powersaving.PowerSavingManagerActivity"
+            )
+        ),
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+    )
+    for (intent in candidates) {
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            return
+        } catch (_: Exception) {
         }
     }
 }

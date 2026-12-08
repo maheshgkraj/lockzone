@@ -1,5 +1,6 @@
-﻿package com.maheshgkraj.lockzone
+package com.maheshgkraj.lockzone
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -14,6 +15,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +25,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 class LockMonitorService : Service() {
 
@@ -34,7 +37,8 @@ class LockMonitorService : Service() {
     companion object {
         const val CHANNEL_ID = "lockzone_protection_channel"
         const val NOTIF_ID = 1001
-        private val unlockedTimestamps = mutableMapOf<String, Long>()
+        private val unlockedTimestamps = ConcurrentHashMap<String, Long>()
+        @Volatile var isOverlayShowing: Boolean = false
 
         fun markAppUnlocked(pkg: String) {
             unlockedTimestamps[pkg] = System.currentTimeMillis()
@@ -50,6 +54,7 @@ class LockMonitorService : Service() {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
                 clearAllUnlocks()
                 lastForegroundPkg = null
+                isOverlayShowing = false
             }
         }
     }
@@ -68,6 +73,21 @@ class LockMonitorService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (prefs.isProtectionEnabled) {
+            val restartIntent = Intent(applicationContext, LockMonitorService::class.java)
+            val pi = PendingIntent.getService(
+                applicationContext,
+                1,
+                restartIntent,
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            am.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 1000L, pi)
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     private fun startMonitoringLoop() {
         monitorJob?.cancel()
         monitorJob = scope.launch {
@@ -75,7 +95,7 @@ class LockMonitorService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
 
             while (isActive) {
-                if (pm.isInteractive && prefs.isProtectionEnabled) {
+                if (pm.isInteractive && prefs.isProtectionEnabled && !isOverlayShowing) {
                     val currentPkg = detectTopPackage(usm)
                     if (!currentPkg.isNullOrBlank() && currentPkg != packageName) {
                         if (currentPkg != lastForegroundPkg) {
@@ -87,7 +107,7 @@ class LockMonitorService : Service() {
                         }
                     }
                 }
-                delay(350L)
+                delay(300L)
             }
         }
     }
@@ -129,8 +149,9 @@ class LockMonitorService : Service() {
             if (timeout > 0L && (System.currentTimeMillis() - lastUnlock) < timeout) return
         }
 
+        isOverlayShowing = true
         val lockIntent = Intent(this, LockOverlayActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
             putExtra(LockOverlayActivity.EXTRA_TARGET_PKG, targetPkg)
         }
         startActivity(lockIntent)

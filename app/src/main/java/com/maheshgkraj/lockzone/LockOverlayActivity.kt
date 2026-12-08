@@ -63,7 +63,7 @@ class LockOverlayActivity : AppCompatActivity() {
                 LockPinScreen(
                     appTitle = displayTitle,
                     subtitle = if (prefs.isGuestModeActive && !disablingGuestMode)
-                        "Guest Mode Active • Protected App"
+                        "Guest Mode Active â€¢ Protected App"
                     else
                         "Enter Master PIN or Use Fingerprint",
                     showFingerprint = prefs.isBiometricEnabled && canUseBiometric(),
@@ -92,6 +92,11 @@ class LockOverlayActivity : AppCompatActivity() {
         if (prefs.isBiometricEnabled && canUseBiometric()) {
             launchBiometricPrompt()
         }
+    }
+
+    override fun onDestroy() {
+        LockMonitorService.isOverlayShowing = false
+        super.onDestroy()
     }
 
     private fun onAuthenticated() {
