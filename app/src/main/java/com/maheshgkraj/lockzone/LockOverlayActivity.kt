@@ -7,12 +7,16 @@ import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.SelfImprovement
@@ -21,13 +25,19 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class LockOverlayActivity : AppCompatActivity() {
 
@@ -46,6 +56,7 @@ class LockOverlayActivity : AppCompatActivity() {
     private var mindfulPause: Boolean = false
     private var pinRequired: Boolean = true
     private var failedAttempts: Int = 0
+    private val unlockSuccessState = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,13 +87,14 @@ class LockOverlayActivity : AppCompatActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 var pauseCompleted by remember { mutableStateOf(!mindfulPause) }
+                val isUnlocked by unlockSuccessState
 
                 if (!pauseCompleted) {
                     MindfulPauseScreen(
                         appTitle = displayTitle,
                         onContinue = {
                             if (!pinRequired) {
-                                onMasterAuthenticated()
+                                triggerAnimatedUnlock()
                             } else {
                                 pauseCompleted = true
                                 if (prefs.isBiometricEnabled && canUseBiometric()) {
@@ -96,16 +108,18 @@ class LockOverlayActivity : AppCompatActivity() {
                     LockPinScreen(
                         appTitle = displayTitle,
                         subtitle = when {
+                            isUnlocked -> "Identity Verified • Unlocking..."
                             exitingSafeSpace -> "Master PIN or Fingerprint Required"
                             prefs.isGuestModeActive && !disablingGuestMode -> "Guest Mode Active • Protected App"
                             else -> "Enter PIN or Use Fingerprint"
                         },
                         showFingerprint = prefs.isBiometricEnabled && canUseBiometric(),
+                        isUnlocked = isUnlocked,
                         onPinSubmitted = { pin ->
                             when {
                                 prefs.verifyMasterPin(pin) -> {
                                     failedAttempts = 0
-                                    onMasterAuthenticated()
+                                    triggerAnimatedUnlock()
                                     true
                                 }
                                 !exitingSafeSpace && !disablingGuestMode && prefs.verifyDecoyPin(pin) -> {
@@ -151,6 +165,15 @@ class LockOverlayActivity : AppCompatActivity() {
         finish()
     }
 
+    private fun triggerAnimatedUnlock() {
+        if (unlockSuccessState.value) return
+        unlockSuccessState.value = true
+        lifecycleScope.launch {
+            delay(360L)
+            onMasterAuthenticated()
+        }
+    }
+
     private fun onMasterAuthenticated() {
         when {
             exitingSafeSpace -> {
@@ -193,7 +216,7 @@ class LockOverlayActivity : AppCompatActivity() {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     super.onAuthenticationSucceeded(result)
-                    onMasterAuthenticated()
+                    triggerAnimatedUnlock()
                 }
             }
         )
@@ -213,6 +236,113 @@ class LockOverlayActivity : AppCompatActivity() {
         } catch (_: Exception) {
             pkg
         }
+    }
+}
+
+@Composable
+fun AnimatedBiometricScanner(
+    isUnlocked: Boolean,
+    showFingerprint: Boolean,
+    onClick: () -> Unit
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "scanner")
+    val pulseProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulse"
+    )
+    val scanLineRatio by infiniteTransition.animateFloat(
+        initialValue = 0.15f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "scanLine"
+    )
+
+    val unlockScale by animateFloatAsState(
+        targetValue = if (isUnlocked) 1.22f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "unlockScale"
+    )
+    val accentColor by animateColorAsState(
+        targetValue = if (isUnlocked) Color(0xFF34D399) else Color(0xFF38BDF8),
+        animationSpec = tween(250),
+        label = "accentColor"
+    )
+
+    Box(
+        modifier = Modifier
+            .size(116.dp)
+            .scale(unlockScale)
+            .clickable(enabled = showFingerprint && !isUnlocked) { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val baseRadius = size.minDimension * 0.30f
+            val maxRadius = size.minDimension * 0.49f
+
+            // Expanding sonar ring 1
+            val r1 = baseRadius + (maxRadius - baseRadius) * pulseProgress
+            drawCircle(
+                color = accentColor.copy(alpha = (1f - pulseProgress) * 0.55f),
+                radius = r1,
+                center = center,
+                style = Stroke(width = 2.5.dp.toPx())
+            )
+
+            // Expanding sonar ring 2 (phase-shifted)
+            val p2 = (pulseProgress + 0.5f) % 1f
+            val r2 = baseRadius + (maxRadius - baseRadius) * p2
+            drawCircle(
+                color = accentColor.copy(alpha = (1f - p2) * 0.40f),
+                radius = r2,
+                center = center,
+                style = Stroke(width = 2.dp.toPx())
+            )
+
+            // Core glowing disc
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        accentColor.copy(alpha = 0.28f),
+                        Color(0xFF1E293B)
+                    ),
+                    center = center,
+                    radius = baseRadius
+                ),
+                radius = baseRadius,
+                center = center
+            )
+
+            // Sweeping laser scan beam while scanning
+            if (showFingerprint && !isUnlocked) {
+                val beamY = center.y - baseRadius * 0.65f + (baseRadius * 1.3f * scanLineRatio)
+                drawLine(
+                    color = accentColor.copy(alpha = 0.85f),
+                    start = Offset(center.x - baseRadius * 0.55f, beamY),
+                    end = Offset(center.x + baseRadius * 0.55f, beamY),
+                    strokeWidth = 2.dp.toPx()
+                )
+            }
+        }
+
+        Icon(
+            imageVector = when {
+                isUnlocked -> Icons.Default.CheckCircle
+                showFingerprint -> Icons.Default.Fingerprint
+                else -> Icons.Default.Lock
+            },
+            contentDescription = "Biometric Scanner",
+            tint = accentColor,
+            modifier = Modifier.size(38.dp)
+        )
     }
 }
 
@@ -301,6 +431,7 @@ fun LockPinScreen(
     appTitle: String,
     subtitle: String,
     showFingerprint: Boolean,
+    isUnlocked: Boolean,
     onPinSubmitted: (String) -> Boolean,
     onTriggerFingerprint: () -> Unit
 ) {
@@ -318,24 +449,15 @@ fun LockPinScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF1E293B)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Lock,
-                        contentDescription = null,
-                        tint = Color(0xFF38BDF8),
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(16.dp))
+                AnimatedBiometricScanner(
+                    isUnlocked = isUnlocked,
+                    showFingerprint = showFingerprint,
+                    onClick = onTriggerFingerprint
+                )
+                Spacer(modifier = Modifier.height(12.dp))
                 Text(
                     text = appTitle,
                     fontSize = 22.sp,
@@ -346,20 +468,24 @@ fun LockPinScreen(
                 Text(
                     text = subtitle,
                     fontSize = 14.sp,
-                    color = Color(0xFF94A3B8)
+                    color = if (isUnlocked) Color(0xFF34D399) else Color(0xFF94A3B8)
                 )
 
-                Spacer(modifier = Modifier.height(28.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     repeat(4) { idx ->
-                        val filled = idx < enteredPin.length
+                        val filled = isUnlocked || idx < enteredPin.length
                         Box(
                             modifier = Modifier
                                 .size(16.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (filled) Color(0xFF38BDF8) else Color(0xFF334155)
+                                    when {
+                                        isUnlocked -> Color(0xFF34D399)
+                                        filled -> Color(0xFF38BDF8)
+                                        else -> Color(0xFF334155)
+                                    }
                                 )
                         )
                     }
@@ -393,7 +519,7 @@ fun LockPinScreen(
                                         if (key == "FP" && !showFingerprint) Color.Transparent
                                         else Color(0xFF1E293B)
                                     )
-                                    .clickable(enabled = !(key == "FP" && !showFingerprint)) {
+                                    .clickable(enabled = !isUnlocked && !(key == "FP" && !showFingerprint)) {
                                         when (key) {
                                             "DEL" -> {
                                                 if (enteredPin.isNotEmpty()) {
