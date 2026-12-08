@@ -52,6 +52,14 @@ class LockPrefs(context: Context) {
         get() = prefs.getBoolean("intruder_selfie_enabled", false)
         set(value) = prefs.edit().putBoolean("intruder_selfie_enabled", value).apply()
 
+    var isNotificationShieldEnabled: Boolean
+        get() = prefs.getBoolean("notif_shield_enabled", true)
+        set(value) = prefs.edit().putBoolean("notif_shield_enabled", value).apply()
+
+    var isCalculatorDisguised: Boolean
+        get() = prefs.getBoolean("calc_disguise_enabled", false)
+        set(value) = prefs.edit().putBoolean("calc_disguise_enabled", value).apply()
+
     var relockTimeoutMs: Long
         get() = prefs.getLong("relock_timeout_ms", 0L)
         set(value) = prefs.edit().putLong("relock_timeout_ms", value).apply()
@@ -81,6 +89,15 @@ class LockPrefs(context: Context) {
         val current = getSafeSpacePackages().toMutableSet()
         if (current.contains(pkg)) current.remove(pkg) else current.add(pkg)
         prefs.edit().putStringSet("safe_space_packages", current).apply()
+    }
+
+    fun getMindfulPackages(): Set<String> =
+        prefs.getStringSet("mindful_packages", emptySet())?.toSet() ?: emptySet()
+
+    fun toggleMindfulPackage(pkg: String) {
+        val current = getMindfulPackages().toMutableSet()
+        if (current.contains(pkg)) current.remove(pkg) else current.add(pkg)
+        prefs.edit().putStringSet("mindful_packages", current).apply()
     }
 
     fun getTrustedWifiSsids(): Set<String> =

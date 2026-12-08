@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,9 +23,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 
 class LockOverlayActivity : AppCompatActivity() {
 
@@ -32,12 +35,16 @@ class LockOverlayActivity : AppCompatActivity() {
         const val EXTRA_TARGET_PKG = "target_pkg"
         const val EXTRA_DISABLE_GUEST_MODE = "disable_guest_mode"
         const val EXTRA_EXIT_SAFE_SPACE = "exit_safe_space"
+        const val EXTRA_MINDFUL_PAUSE = "mindful_pause"
+        const val EXTRA_PIN_REQUIRED = "pin_required"
     }
 
     private lateinit var prefs: LockPrefs
     private var targetPkg: String = ""
     private var disablingGuestMode: Boolean = false
     private var exitingSafeSpace: Boolean = false
+    private var mindfulPause: Boolean = false
+    private var pinRequired: Boolean = true
     private var failedAttempts: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -46,6 +53,8 @@ class LockOverlayActivity : AppCompatActivity() {
         targetPkg = intent.getStringExtra(EXTRA_TARGET_PKG) ?: ""
         disablingGuestMode = intent.getBooleanExtra(EXTRA_DISABLE_GUEST_MODE, false)
         exitingSafeSpace = intent.getBooleanExtra(EXTRA_EXIT_SAFE_SPACE, false)
+        mindfulPause = intent.getBooleanExtra(EXTRA_MINDFUL_PAUSE, false)
+        pinRequired = intent.getBooleanExtra(EXTRA_PIN_REQUIRED, true)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -53,12 +62,7 @@ class LockOverlayActivity : AppCompatActivity() {
                     finish()
                     return
                 }
-                val homeIntent = Intent(Intent.ACTION_MAIN).apply {
-                    addCategory(Intent.CATEGORY_HOME)
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                }
-                startActivity(homeIntent)
-                finish()
+                goHome()
             }
         })
 
@@ -71,45 +75,64 @@ class LockOverlayActivity : AppCompatActivity() {
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                LockPinScreen(
-                    appTitle = displayTitle,
-                    subtitle = when {
-                        exitingSafeSpace -> "Master PIN or Fingerprint Required"
-                        prefs.isGuestModeActive && !disablingGuestMode -> "Guest Mode Active • Protected App"
-                        else -> "Enter PIN or Use Fingerprint"
-                    },
-                    showFingerprint = prefs.isBiometricEnabled && canUseBiometric(),
-                    onPinSubmitted = { pin ->
-                        when {
-                            prefs.verifyMasterPin(pin) -> {
-                                failedAttempts = 0
+                var pauseCompleted by remember { mutableStateOf(!mindfulPause) }
+
+                if (!pauseCompleted) {
+                    MindfulPauseScreen(
+                        appTitle = displayTitle,
+                        onContinue = {
+                            if (!pinRequired) {
                                 onMasterAuthenticated()
-                                true
-                            }
-                            !exitingSafeSpace && !disablingGuestMode && prefs.verifyDecoyPin(pin) -> {
-                                failedAttempts = 0
-                                onDecoyAuthenticated()
-                                true
-                            }
-                            else -> {
-                                failedAttempts++
-                                if (failedAttempts == 3 && prefs.isIntruderSelfieEnabled) {
-                                    IntruderVault.captureSilentSelfie(
-                                        context = this,
-                                        lifecycleOwner = this,
-                                        targetAppName = displayTitle
-                                    )
+                            } else {
+                                pauseCompleted = true
+                                if (prefs.isBiometricEnabled && canUseBiometric()) {
+                                    launchBiometricPrompt()
                                 }
-                                false
                             }
-                        }
-                    },
-                    onTriggerFingerprint = { launchBiometricPrompt() }
-                )
+                        },
+                        onGoBack = { goHome() }
+                    )
+                } else {
+                    LockPinScreen(
+                        appTitle = displayTitle,
+                        subtitle = when {
+                            exitingSafeSpace -> "Master PIN or Fingerprint Required"
+                            prefs.isGuestModeActive && !disablingGuestMode -> "Guest Mode Active • Protected App"
+                            else -> "Enter PIN or Use Fingerprint"
+                        },
+                        showFingerprint = prefs.isBiometricEnabled && canUseBiometric(),
+                        onPinSubmitted = { pin ->
+                            when {
+                                prefs.verifyMasterPin(pin) -> {
+                                    failedAttempts = 0
+                                    onMasterAuthenticated()
+                                    true
+                                }
+                                !exitingSafeSpace && !disablingGuestMode && prefs.verifyDecoyPin(pin) -> {
+                                    failedAttempts = 0
+                                    onDecoyAuthenticated()
+                                    true
+                                }
+                                else -> {
+                                    failedAttempts++
+                                    if (failedAttempts == 3 && prefs.isIntruderSelfieEnabled) {
+                                        IntruderVault.captureSilentSelfie(
+                                            context = this,
+                                            lifecycleOwner = this,
+                                            targetAppName = displayTitle
+                                        )
+                                    }
+                                    false
+                                }
+                            }
+                        },
+                        onTriggerFingerprint = { launchBiometricPrompt() }
+                    )
+                }
             }
         }
 
-        if (prefs.isBiometricEnabled && canUseBiometric()) {
+        if (!mindfulPause && prefs.isBiometricEnabled && canUseBiometric()) {
             launchBiometricPrompt()
         }
     }
@@ -117,6 +140,15 @@ class LockOverlayActivity : AppCompatActivity() {
     override fun onDestroy() {
         LockMonitorService.isOverlayShowing = false
         super.onDestroy()
+    }
+
+    private fun goHome() {
+        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        startActivity(homeIntent)
+        finish()
     }
 
     private fun onMasterAuthenticated() {
@@ -180,6 +212,86 @@ class LockOverlayActivity : AppCompatActivity() {
             packageManager.getApplicationLabel(info).toString()
         } catch (_: Exception) {
             pkg
+        }
+    }
+}
+
+@Composable
+fun MindfulPauseScreen(
+    appTitle: String,
+    onContinue: () -> Unit,
+    onGoBack: () -> Unit
+) {
+    var secondsLeft by remember { mutableIntStateOf(10) }
+
+    LaunchedEffect(Unit) {
+        while (secondsLeft > 0) {
+            delay(1000L)
+            secondsLeft--
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = Color(0xFF0B132B)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(84.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF1C2541)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.SelfImprovement,
+                    contentDescription = null,
+                    tint = Color(0xFF5BC0BE),
+                    modifier = Modifier.size(44.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+            Text(
+                text = "Take a Mindful Breath",
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Take a deep breath before opening $appTitle. Is this intentional right now?",
+                fontSize = 15.sp,
+                color = Color(0xFF94A3B8),
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(32.dp))
+            Text(
+                text = if (secondsLeft > 0) "${secondsLeft}s" else "Ready",
+                fontSize = 40.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color(0xFF5BC0BE)
+            )
+            Spacer(modifier = Modifier.height(36.dp))
+            Button(
+                onClick = onGoBack,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Close & Stay Focused")
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = onContinue,
+                enabled = secondsLeft == 0,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (secondsLeft > 0) "Wait ${secondsLeft}s to Continue" else "Continue to $appTitle")
+            }
         }
     }
 }

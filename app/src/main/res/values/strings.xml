@@ -1,4 +1,5 @@
-﻿<resources>
+<resources>
     <string name="app_name">LockZone: Smart App Lock</string>
+    <string name="disguise_app_name">Calculator</string>
     <string name="tile_guest_mode">Guest Lock</string>
 </resources>

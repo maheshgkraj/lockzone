@@ -127,11 +127,9 @@ class LockMonitorService : Service() {
     }
 
     private fun evaluateAndLockIfNeeded(targetPkg: String) {
-        // Priority 1: Kid-Safe / Decoy Mode — only whitelisted safe apps may open
         if (prefs.isSafeSpaceActive) {
             val allowedSafe = prefs.getSafeSpacePackages()
             if (allowedSafe.contains(targetPkg)) return
-            // Redirect back to SafeSpaceActivity if user exits an allowed app
             val safeIntent = Intent(this, SafeSpaceActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
@@ -139,9 +137,9 @@ class LockMonitorService : Service() {
             return
         }
 
-        // Priority 2: Guest Mode vs Standard Mode
+        val isMindful = prefs.getMindfulPackages().contains(targetPkg)
         val isGuest = prefs.isGuestModeActive
-        val shouldLock = if (isGuest) {
+        val requiresPinLock = if (isGuest) {
             prefs.getGuestPackages().contains(targetPkg) || prefs.getLockedPackages().contains(targetPkg)
         } else {
             if (!prefs.getLockedPackages().contains(targetPkg)) {
@@ -153,7 +151,7 @@ class LockMonitorService : Service() {
             }
         }
 
-        if (!shouldLock) return
+        if (!requiresPinLock && !isMindful) return
 
         val lastUnlock = unlockedTimestamps[targetPkg]
         if (lastUnlock != null) {
@@ -166,6 +164,8 @@ class LockMonitorService : Service() {
         val lockIntent = Intent(this, LockOverlayActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
             putExtra(LockOverlayActivity.EXTRA_TARGET_PKG, targetPkg)
+            putExtra(LockOverlayActivity.EXTRA_MINDFUL_PAUSE, isMindful)
+            putExtra(LockOverlayActivity.EXTRA_PIN_REQUIRED, requiresPinLock)
         }
         startActivity(lockIntent)
     }

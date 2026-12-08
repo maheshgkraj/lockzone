@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
@@ -289,6 +290,7 @@ fun AppsLockTab(prefs: LockPrefs) {
     var lockedSet by remember { mutableStateOf(prefs.getLockedPackages()) }
     var guestSet by remember { mutableStateOf(prefs.getGuestPackages()) }
     var safeSet by remember { mutableStateOf(prefs.getSafeSpacePackages()) }
+    var mindfulSet by remember { mutableStateOf(prefs.getMindfulPackages()) }
 
     LaunchedEffect(Unit) {
         allApps = withContext(Dispatchers.IO) {
@@ -323,7 +325,7 @@ fun AppsLockTab(prefs: LockPrefs) {
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Star = Kid-Safe Space • Person = Guest List • Lock = Always Locked",
+            text = "Lotus = 10s Pause • Star = Kid-Safe • Person = Guest • Lock = Always Locked",
             fontSize = 11.sp,
             color = Color(0xFF94A3B8)
         )
@@ -334,12 +336,13 @@ fun AppsLockTab(prefs: LockPrefs) {
                 val isLocked = lockedSet.contains(app.packageName)
                 val isGuest = guestSet.contains(app.packageName)
                 val isSafe = safeSet.contains(app.packageName)
+                val isMindful = mindfulSet.contains(app.packageName)
 
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -349,30 +352,52 @@ fun AppsLockTab(prefs: LockPrefs) {
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = {
-                                prefs.toggleSafeSpacePackage(app.packageName)
-                                safeSet = prefs.getSafeSpacePackages()
-                            }) {
+                            IconButton(
+                                modifier = Modifier.size(36.dp),
+                                onClick = {
+                                    prefs.toggleMindfulPackage(app.packageName)
+                                    mindfulSet = prefs.getMindfulPackages()
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SelfImprovement,
+                                    contentDescription = "Mindful 10s Pause",
+                                    tint = if (isMindful) Color(0xFF5BC0BE) else Color.Gray
+                                )
+                            }
+                            IconButton(
+                                modifier = Modifier.size(36.dp),
+                                onClick = {
+                                    prefs.toggleSafeSpacePackage(app.packageName)
+                                    safeSet = prefs.getSafeSpacePackages()
+                                }
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.Star,
                                     contentDescription = "Kid-Safe Space App",
                                     tint = if (isSafe) Color(0xFF34D399) else Color.Gray
                                 )
                             }
-                            IconButton(onClick = {
-                                prefs.toggleGuestPackage(app.packageName)
-                                guestSet = prefs.getGuestPackages()
-                            }) {
+                            IconButton(
+                                modifier = Modifier.size(36.dp),
+                                onClick = {
+                                    prefs.toggleGuestPackage(app.packageName)
+                                    guestSet = prefs.getGuestPackages()
+                                }
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.PersonOff,
                                     contentDescription = "Guest Mode Lock",
                                     tint = if (isGuest) Color(0xFFFBBF24) else Color.Gray
                                 )
                             }
-                            IconButton(onClick = {
-                                prefs.toggleLockedPackage(app.packageName)
-                                lockedSet = prefs.getLockedPackages()
-                            }) {
+                            IconButton(
+                                modifier = Modifier.size(36.dp),
+                                onClick = {
+                                    prefs.toggleLockedPackage(app.packageName)
+                                    lockedSet = prefs.getLockedPackages()
+                                }
+                            ) {
                                 Icon(
                                     imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                                     contentDescription = "Toggle Lock",
@@ -511,9 +536,24 @@ fun SecurityVaultTab(prefs: LockPrefs) {
     var hasCamPerm by remember { mutableStateOf(IntruderVault.hasCameraPermission(context)) }
     var records by remember { mutableStateOf(IntruderVault.listRecords(context)) }
 
+    var shieldEnabled by remember { mutableStateOf(prefs.isNotificationShieldEnabled) }
+    var hasNotifAccess by remember { mutableStateOf(NotificationShieldService.isNotificationAccessEnabled(context)) }
+    var calcDisguised by remember { mutableStateOf(prefs.isCalculatorDisguised) }
+
     var hasDecoy by remember { mutableStateOf(prefs.hasDecoyPin()) }
     var decoyInput by remember { mutableStateOf("") }
     var decoyMsg by remember { mutableStateOf<String?>(null) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotifAccess = NotificationShieldService.isNotificationAccessEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val camLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -529,7 +569,78 @@ fun SecurityVaultTab(prefs: LockPrefs) {
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Card 1: Decoy / Kid-Safe Profile
+        // Card 1: Notification Content Shield
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Notification Content Shield", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Text(
+                                "Hides message previews from locked apps so friends cannot peek at incoming chats.",
+                                fontSize = 13.sp,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                        Switch(
+                            checked = shieldEnabled && hasNotifAccess,
+                            onCheckedChange = { wantEnable ->
+                                if (wantEnable && !hasNotifAccess) {
+                                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                } else {
+                                    prefs.isNotificationShieldEnabled = wantEnable
+                                    shieldEnabled = wantEnable
+                                }
+                            }
+                        )
+                    }
+                    if (!hasNotifAccess) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(onClick = {
+                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        }) {
+                            Text("Grant Notification Access")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Card 2: Calculator Disguise Icon
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Disguise App as Calculator", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(
+                            "Changes LockZone's icon and name in your app drawer to 'Calculator'.",
+                            fontSize = 13.sp,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                    Switch(
+                        checked = calcDisguised,
+                        onCheckedChange = { enable ->
+                            calcDisguised = enable
+                            prefs.isCalculatorDisguised = enable
+                            applyCalculatorDisguise(context, enable)
+                        }
+                    )
+                }
+            }
+        }
+
+        // Card 3: Decoy / Kid-Safe Profile
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -603,7 +714,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 2: Intruder Selfie
+        // Card 4: Intruder Selfie
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -644,7 +755,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 3: Intruder Logs
+        // Card 5: Intruder Logs
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -858,6 +969,36 @@ fun PermissionRow(title: String, granted: Boolean, onFix: () -> Unit) {
                 Button(onClick = onFix) { Text("Enable") }
             }
         }
+    }
+}
+
+fun applyCalculatorDisguise(context: Context, enableDisguise: Boolean) {
+    val pm = context.packageManager
+    val defaultComp = ComponentName(context, MainActivity::class.java)
+    val aliasComp = ComponentName(context, "com.maheshgkraj.lockzone.CalculatorAlias")
+
+    if (enableDisguise) {
+        pm.setComponentEnabledSetting(
+            aliasComp,
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            PackageManager.DONT_KILL_APP
+        )
+        pm.setComponentEnabledSetting(
+            defaultComp,
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP
+        )
+    } else {
+        pm.setComponentEnabledSetting(
+            defaultComp,
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            PackageManager.DONT_KILL_APP
+        )
+        pm.setComponentEnabledSetting(
+            aliasComp,
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP
+        )
     }
 }
 
