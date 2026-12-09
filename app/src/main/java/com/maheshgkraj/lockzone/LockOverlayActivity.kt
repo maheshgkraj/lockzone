@@ -13,6 +13,7 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -30,7 +31,9 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -39,6 +42,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.hypot
 
 class LockOverlayActivity : AppCompatActivity() {
 
@@ -61,7 +65,6 @@ class LockOverlayActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Prevent screenshots & recent-apps thumbnail leaks of the PIN pad
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
@@ -95,7 +98,9 @@ class LockOverlayActivity : AppCompatActivity() {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 var pauseCompleted by remember { mutableStateOf(!mindfulPause) }
                 var showRecoveryDialog by remember { mutableStateOf(false) }
+                var forcePinFallback by remember { mutableStateOf(false) }
                 val isUnlocked by unlockSuccessState
+                val usePattern = prefs.isPatternLockEnabled && !forcePinFallback
 
                 if (showRecoveryDialog) {
                     PinRecoveryDialog(
@@ -122,6 +127,39 @@ class LockOverlayActivity : AppCompatActivity() {
                             }
                         },
                         onGoBack = { goHome() }
+                    )
+                } else if (usePattern) {
+                    LockPatternScreen(
+                        appTitle = displayTitle,
+                        subtitle = when {
+                            isUnlocked -> "Identity Verified • Unlocking..."
+                            prefs.isInvisiblePatternEnabled -> "Draw Invisible Pattern or Use Fingerprint"
+                            else -> "Draw Pattern or Use Fingerprint"
+                        },
+                        invisiblePath = prefs.isInvisiblePatternEnabled,
+                        showFingerprint = prefs.isBiometricEnabled && canUseBiometric(),
+                        showForgot = prefs.hasRecoveryQuestion() && !isUnlocked,
+                        isUnlocked = isUnlocked,
+                        onForgotClick = { showRecoveryDialog = true },
+                        onSwitchToPin = { forcePinFallback = true },
+                        onTriggerFingerprint = { launchBiometricPrompt() },
+                        onPatternCompleted = { seq ->
+                            if (prefs.verifyMasterPattern(seq)) {
+                                failedAttempts = 0
+                                triggerAnimatedUnlock()
+                                true
+                            } else {
+                                failedAttempts++
+                                if (failedAttempts == 3 && prefs.isIntruderSelfieEnabled) {
+                                    IntruderVault.captureSilentSelfie(
+                                        context = this,
+                                        lifecycleOwner = this,
+                                        targetAppName = displayTitle
+                                    )
+                                }
+                                false
+                            }
+                        }
                     )
                 } else {
                     LockPinScreen(
@@ -244,7 +282,7 @@ class LockOverlayActivity : AppCompatActivity() {
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle("LockZone Authentication")
             .setSubtitle("Verify your identity to unlock")
-            .setNegativeButtonText("Use PIN")
+            .setNegativeButtonText("Use PIN / Pattern")
             .build()
         prompt.authenticate(info)
     }
@@ -261,6 +299,205 @@ class LockOverlayActivity : AppCompatActivity() {
 }
 
 @Composable
+fun PatternGridCanvas(
+    modifier: Modifier = Modifier,
+    invisiblePath: Boolean = false,
+    isError: Boolean = false,
+    onPatternFinished: (String) -> Unit
+) {
+    val selectedNodes = remember { mutableStateListOf<Int>() }
+    var dragPosition by remember { mutableStateOf<Offset?>(null) }
+
+    val lineColor = when {
+        isError -> Color(0xFFF87171)
+        invisiblePath -> Color.Transparent
+        else -> Color(0xFF38BDF8)
+    }
+
+    Canvas(
+        modifier = modifier
+            .pointerInput(invisiblePath) {
+                detectDragGestures(
+                    onDragStart = { start ->
+                        selectedNodes.clear()
+                        dragPosition = start
+                        hitTestNode(start, size.width.toFloat(), size.height.toFloat())?.let {
+                            selectedNodes.add(it)
+                        }
+                    },
+                    onDrag = { change, _ ->
+                        val pos = change.position
+                        dragPosition = pos
+                        hitTestNode(pos, size.width.toFloat(), size.height.toFloat())?.let { node ->
+                            if (!selectedNodes.contains(node)) {
+                                selectedNodes.add(node)
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        dragPosition = null
+                        if (selectedNodes.isNotEmpty()) {
+                            val seq = selectedNodes.joinToString("-")
+                            onPatternFinished(seq)
+                            selectedNodes.clear()
+                        }
+                    },
+                    onDragCancel = {
+                        dragPosition = null
+                        selectedNodes.clear()
+                    }
+                )
+            }
+    ) {
+        val centers = Array(9) { idx ->
+            val col = idx % 3
+            val row = idx / 3
+            val stepX = size.width / 3f
+            val stepY = size.height / 3f
+            Offset(stepX * (col + 0.5f), stepY * (row + 0.5f))
+        }
+
+        // Connecting segments
+        if (selectedNodes.size >= 2) {
+            for (i in 0 until selectedNodes.size - 1) {
+                drawLine(
+                    color = lineColor,
+                    start = centers[selectedNodes[i]],
+                    end = centers[selectedNodes[i + 1]],
+                    strokeWidth = 6.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+
+        // Active finger trailing line
+        val currentDrag = dragPosition
+        if (currentDrag != null && selectedNodes.isNotEmpty()) {
+            drawLine(
+                color = lineColor.copy(alpha = if (invisiblePath) 0f else 0.65f),
+                start = centers[selectedNodes.last()],
+                end = currentDrag,
+                strokeWidth = 5.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+
+        // 9 Nodes
+        for (i in 0 until 9) {
+            val isSelected = selectedNodes.contains(i) && !invisiblePath
+            val nodeColor = when {
+                isError && selectedNodes.contains(i) -> Color(0xFFF87171)
+                isSelected -> Color(0xFF38BDF8)
+                else -> Color(0xFF64748B)
+            }
+            if (isSelected) {
+                drawCircle(
+                    color = nodeColor.copy(alpha = 0.22f),
+                    radius = 24.dp.toPx(),
+                    center = centers[i]
+                )
+            }
+            drawCircle(
+                color = nodeColor,
+                radius = 9.dp.toPx(),
+                center = centers[i]
+            )
+        }
+    }
+}
+
+private fun hitTestNode(point: Offset, width: Float, height: Float): Int? {
+    val stepX = width / 3f
+    val stepY = height / 3f
+    val hitRadius = minOf(stepX, stepY) * 0.34f
+    for (i in 0 until 9) {
+        val col = i % 3
+        val row = i / 3
+        val cx = stepX * (col + 0.5f)
+        val cy = stepY * (row + 0.5f)
+        if (hypot(point.x - cx, point.y - cy) <= hitRadius) return i
+    }
+    return null
+}
+
+@Composable
+fun LockPatternScreen(
+    appTitle: String,
+    subtitle: String,
+    invisiblePath: Boolean,
+    showFingerprint: Boolean,
+    showForgot: Boolean,
+    isUnlocked: Boolean,
+    onForgotClick: () -> Unit,
+    onSwitchToPin: () -> Unit,
+    onTriggerFingerprint: () -> Unit,
+    onPatternCompleted: (String) -> Boolean
+) {
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF0F172A)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                AnimatedBiometricScanner(
+                    isUnlocked = isUnlocked,
+                    showFingerprint = showFingerprint,
+                    onClick = onTriggerFingerprint
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(appTitle, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 14.sp,
+                    color = if (isUnlocked) Color(0xFF34D399) else Color(0xFF94A3B8)
+                )
+                if (errorMsg != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(errorMsg!!, color = Color(0xFFF87171), fontSize = 13.sp)
+                }
+            }
+
+            PatternGridCanvas(
+                modifier = Modifier.size(280.dp),
+                invisiblePath = invisiblePath,
+                isError = errorMsg != null,
+                onPatternFinished = { seq ->
+                    if (seq.split("-").size < 4) {
+                        errorMsg = "Connect at least 4 dots"
+                    } else if (!onPatternCompleted(seq)) {
+                        errorMsg = "Incorrect pattern. Try again."
+                    } else {
+                        errorMsg = null
+                    }
+                }
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onSwitchToPin) {
+                    Text("Use PIN / Decoy PIN", color = Color(0xFF38BDF8), fontSize = 13.sp)
+                }
+                if (showForgot) {
+                    TextButton(onClick = onForgotClick) {
+                        Text("Forgot?", color = Color(0xFF94A3B8), fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun PinRecoveryDialog(
     prefs: LockPrefs,
     onDismiss: () -> Unit,
@@ -272,7 +509,7 @@ fun PinRecoveryDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Reset Master PIN") },
+        title = { Text("Reset Master Lock") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -304,6 +541,7 @@ fun PinRecoveryDialog(
                     newPin.length != 4 -> err = "Enter a 4-digit PIN"
                     else -> {
                         prefs.setMasterPin(newPin)
+                        prefs.isPatternLockEnabled = false
                         onResetSuccess()
                     }
                 }

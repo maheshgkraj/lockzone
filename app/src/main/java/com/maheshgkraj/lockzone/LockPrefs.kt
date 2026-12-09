@@ -17,6 +17,28 @@ class LockPrefs(context: Context) {
         return saved == hashText(pin)
     }
 
+    fun hasMasterPattern(): Boolean = prefs.getString("master_pattern_hash", null) != null
+
+    fun setMasterPattern(patternSequence: String) {
+        prefs.edit()
+            .putString("master_pattern_hash", hashText(patternSequence))
+            .putBoolean("use_pattern_lock", true)
+            .apply()
+    }
+
+    fun verifyMasterPattern(patternSequence: String): Boolean {
+        val saved = prefs.getString("master_pattern_hash", null) ?: return false
+        return saved == hashText(patternSequence)
+    }
+
+    var isPatternLockEnabled: Boolean
+        get() = prefs.getBoolean("use_pattern_lock", false) && hasMasterPattern()
+        set(value) = prefs.edit().putBoolean("use_pattern_lock", value).apply()
+
+    var isInvisiblePatternEnabled: Boolean
+        get() = prefs.getBoolean("invisible_pattern_path", false)
+        set(value) = prefs.edit().putBoolean("invisible_pattern_path", value).apply()
+
     fun hasDecoyPin(): Boolean = prefs.getString("decoy_pin_hash", null) != null
 
     fun setDecoyPin(pin: String) {
@@ -52,6 +74,28 @@ class LockPrefs(context: Context) {
     fun verifyRecoveryAnswer(answer: String): Boolean {
         val saved = prefs.getString("recovery_answer_hash", null) ?: return false
         return saved == hashText(answer.trim().lowercase())
+    }
+
+    // Time-Based Auto-Lock Schedule (Minutes from midnight: e.g., 540 = 09:00, 1020 = 17:00)
+    var isScheduleEnabled: Boolean
+        get() = prefs.getBoolean("schedule_enabled", false)
+        set(value) = prefs.edit().putBoolean("schedule_enabled", value).apply()
+
+    var scheduleStartMinutes: Int
+        get() = prefs.getInt("schedule_start_min", 9 * 60)
+        set(value) = prefs.edit().putInt("schedule_start_min", value).apply()
+
+    var scheduleEndMinutes: Int
+        get() = prefs.getInt("schedule_end_min", 17 * 60)
+        set(value) = prefs.edit().putInt("schedule_end_min", value).apply()
+
+    fun getScheduledPackages(): Set<String> =
+        prefs.getStringSet("scheduled_packages", emptySet())?.toSet() ?: emptySet()
+
+    fun toggleScheduledPackage(pkg: String) {
+        val current = getScheduledPackages().toMutableSet()
+        if (current.contains(pkg)) current.remove(pkg) else current.add(pkg)
+        prefs.edit().putStringSet("scheduled_packages", current).apply()
     }
 
     var isProtectionEnabled: Boolean

@@ -144,11 +144,13 @@ class LockMonitorService : Service() {
         }
 
         val isTamperProtected = prefs.isAntiTamperEnabled && TAMPER_PACKAGES.contains(targetPkg)
+        val isScheduledLock = ScheduleEvaluator.isPackageLockedBySchedule(prefs, targetPkg)
         val isMindful = prefs.getMindfulPackages().contains(targetPkg)
         val isGuest = prefs.isGuestModeActive
 
         val requiresPinLock = when {
             isTamperProtected -> true
+            isScheduledLock -> true
             isGuest -> prefs.getGuestPackages().contains(targetPkg) || prefs.getLockedPackages().contains(targetPkg)
             !prefs.getLockedPackages().contains(targetPkg) -> false
             ZoneEvaluator.isInTrustedZone(this, prefs) -> false
@@ -199,6 +201,7 @@ class LockMonitorService : Service() {
         val statusText = when {
             prefs.isSafeSpaceActive -> "Kid-Safe Space ACTIVE • Restricted launcher"
             prefs.isGuestModeActive -> "Guest Hand-Over Mode ACTIVE • Sensitive apps locked"
+            ScheduleEvaluator.isScheduleCurrentlyActive(prefs) -> "Scheduled Focus Lock ACTIVE"
             ZoneEvaluator.isInTrustedZone(this, prefs) -> "Trusted Wi-Fi Zone • Auto-unlocked"
             else -> "Smart App Protection Active"
         }

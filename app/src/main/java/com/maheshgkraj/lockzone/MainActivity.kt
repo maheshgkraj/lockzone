@@ -1,6 +1,7 @@
 package com.maheshgkraj.lockzone
 
 import android.Manifest
+import android.app.TimePickerDialog
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -207,6 +208,7 @@ fun LockZoneDashboard(
                         Text(
                             text = when {
                                 guestModeActive -> "Guest Hand-Over Mode ON"
+                                ScheduleEvaluator.isScheduleCurrentlyActive(prefs) -> "Scheduled Focus Lock ON"
                                 ZoneEvaluator.isInTrustedZone(context, prefs) -> "Trusted Wi-Fi Zone (Auto-Unlocked)"
                                 protectionActive -> "Protection Active • Health $healthScore%"
                                 else -> "Protection Paused"
@@ -496,6 +498,7 @@ fun AppsLockTab(prefs: LockPrefs) {
     var guestSet by remember { mutableStateOf(prefs.getGuestPackages()) }
     var safeSet by remember { mutableStateOf(prefs.getSafeSpacePackages()) }
     var mindfulSet by remember { mutableStateOf(prefs.getMindfulPackages()) }
+    var scheduledSet by remember { mutableStateOf(prefs.getScheduledPackages()) }
 
     LaunchedEffect(Unit) {
         allApps = withContext(Dispatchers.IO) {
@@ -530,8 +533,8 @@ fun AppsLockTab(prefs: LockPrefs) {
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Lotus = 10s Pause • Star = Kid-Safe • Person = Guest • Lock = Always Locked",
-            fontSize = 11.sp,
+            text = "Clock = Schedule • Lotus = 10s Pause • Star = Safe • Person = Guest • Lock = Always",
+            fontSize = 10.sp,
             color = Color(0xFF94A3B8)
         )
         Spacer(modifier = Modifier.height(8.dp))
@@ -542,6 +545,7 @@ fun AppsLockTab(prefs: LockPrefs) {
                 val isGuest = guestSet.contains(app.packageName)
                 val isSafe = safeSet.contains(app.packageName)
                 val isMindful = mindfulSet.contains(app.packageName)
+                val isScheduled = scheduledSet.contains(app.packageName)
 
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -552,13 +556,27 @@ fun AppsLockTab(prefs: LockPrefs) {
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(app.label, fontWeight = FontWeight.SemiBold)
-                            Text(app.packageName, fontSize = 11.sp, color = Color(0xFF94A3B8))
+                            Text(app.label, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text(app.packageName, fontSize = 10.sp, color = Color(0xFF94A3B8), maxLines = 1)
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(32.dp),
+                                onClick = {
+                                    prefs.toggleScheduledPackage(app.packageName)
+                                    scheduledSet = prefs.getScheduledPackages()
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Schedule,
+                                    contentDescription = "Scheduled Lock",
+                                    tint = if (isScheduled) Color(0xFFA78BFA) else Color.Gray,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            IconButton(
+                                modifier = Modifier.size(32.dp),
                                 onClick = {
                                     prefs.toggleMindfulPackage(app.packageName)
                                     mindfulSet = prefs.getMindfulPackages()
@@ -567,11 +585,12 @@ fun AppsLockTab(prefs: LockPrefs) {
                                 Icon(
                                     imageVector = Icons.Default.SelfImprovement,
                                     contentDescription = "Mindful 10s Pause",
-                                    tint = if (isMindful) Color(0xFF5BC0BE) else Color.Gray
+                                    tint = if (isMindful) Color(0xFF5BC0BE) else Color.Gray,
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                             IconButton(
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(32.dp),
                                 onClick = {
                                     prefs.toggleSafeSpacePackage(app.packageName)
                                     safeSet = prefs.getSafeSpacePackages()
@@ -580,11 +599,12 @@ fun AppsLockTab(prefs: LockPrefs) {
                                 Icon(
                                     imageVector = Icons.Default.Star,
                                     contentDescription = "Kid-Safe Space App",
-                                    tint = if (isSafe) Color(0xFF34D399) else Color.Gray
+                                    tint = if (isSafe) Color(0xFF34D399) else Color.Gray,
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                             IconButton(
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(32.dp),
                                 onClick = {
                                     prefs.toggleGuestPackage(app.packageName)
                                     guestSet = prefs.getGuestPackages()
@@ -593,11 +613,12 @@ fun AppsLockTab(prefs: LockPrefs) {
                                 Icon(
                                     imageVector = Icons.Default.PersonOff,
                                     contentDescription = "Guest Mode Lock",
-                                    tint = if (isGuest) Color(0xFFFBBF24) else Color.Gray
+                                    tint = if (isGuest) Color(0xFFFBBF24) else Color.Gray,
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                             IconButton(
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(32.dp),
                                 onClick = {
                                     prefs.toggleLockedPackage(app.packageName)
                                     lockedSet = prefs.getLockedPackages()
@@ -606,7 +627,8 @@ fun AppsLockTab(prefs: LockPrefs) {
                                 Icon(
                                     imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
                                     contentDescription = "Toggle Lock",
-                                    tint = if (isLocked) Color(0xFF38BDF8) else Color.Gray
+                                    tint = if (isLocked) Color(0xFF38BDF8) else Color.Gray,
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
@@ -628,6 +650,10 @@ fun SmartModesTab(
     var manualSsid by remember { mutableStateOf("") }
     val currentSsid = remember(trustedWifis) { ZoneEvaluator.getCurrentWifiSsid(context) }
 
+    var scheduleEnabled by remember { mutableStateOf(prefs.isScheduleEnabled) }
+    var startMinutes by remember { mutableIntStateOf(prefs.scheduleStartMinutes) }
+    var endMinutes by remember { mutableIntStateOf(prefs.scheduleEndMinutes) }
+
     val locationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
@@ -636,6 +662,7 @@ fun SmartModesTab(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Card 1: Guest Hand-Over Mode
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -667,6 +694,86 @@ fun SmartModesTab(
             }
         }
 
+        // Card 2: Time-Based Auto-Lock Schedules
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Time-Based Auto-Lock Schedule", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Text(
+                                "Automatically lock Clock-marked apps during work/study hours or overnight sleep.",
+                                fontSize = 13.sp,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                        Switch(
+                            checked = scheduleEnabled,
+                            onCheckedChange = {
+                                scheduleEnabled = it
+                                prefs.isScheduleEnabled = it
+                            }
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                TimePickerDialog(
+                                    context,
+                                    { _, h, m ->
+                                        startMinutes = h * 60 + m
+                                        prefs.scheduleStartMinutes = startMinutes
+                                    },
+                                    startMinutes / 60,
+                                    startMinutes % 60,
+                                    false
+                                ).show()
+                            }
+                        ) {
+                            Text("From: ${ScheduleEvaluator.formatMinutes(startMinutes)}")
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                TimePickerDialog(
+                                    context,
+                                    { _, h, m ->
+                                        endMinutes = h * 60 + m
+                                        prefs.scheduleEndMinutes = endMinutes
+                                    },
+                                    endMinutes / 60,
+                                    endMinutes % 60,
+                                    false
+                                ).show()
+                            }
+                        ) {
+                            Text("To: ${ScheduleEvaluator.formatMinutes(endMinutes)}")
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (ScheduleEvaluator.isScheduleCurrentlyActive(prefs))
+                            "Schedule is CURRENTLY ACTIVE (${prefs.getScheduledPackages().size} apps protected)"
+                        else
+                            "Schedule standby • Mark apps with the Clock icon on the Apps tab",
+                        fontSize = 12.sp,
+                        color = Color(0xFFA78BFA)
+                    )
+                }
+            }
+        }
+
+        // Card 3: Trusted Wi-Fi Zones
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -741,6 +848,10 @@ fun SecurityVaultTab(prefs: LockPrefs) {
     var hasCamPerm by remember { mutableStateOf(IntruderVault.hasCameraPermission(context)) }
     var records by remember { mutableStateOf(IntruderVault.listRecords(context)) }
 
+    var usePattern by remember { mutableStateOf(prefs.isPatternLockEnabled) }
+    var invisiblePath by remember { mutableStateOf(prefs.isInvisiblePatternEnabled) }
+    var showPatternSetup by remember { mutableStateOf(false) }
+
     var antiTamperEnabled by remember { mutableStateOf(prefs.isAntiTamperEnabled) }
     var shieldEnabled by remember { mutableStateOf(prefs.isNotificationShieldEnabled) }
     var hasNotifAccess by remember { mutableStateOf(NotificationShieldService.isNotificationAccessEnabled(context)) }
@@ -754,6 +865,55 @@ fun SecurityVaultTab(prefs: LockPrefs) {
     var questionInput by remember { mutableStateOf(prefs.getRecoveryQuestion().ifBlank { "What is your favorite teacher's name?" }) }
     var answerInput by remember { mutableStateOf("") }
     var recoveryMsg by remember { mutableStateOf<String?>(null) }
+
+    if (showPatternSetup) {
+        var firstPattern by remember { mutableStateOf<String?>(null) }
+        var setupError by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { showPatternSetup = false },
+            title = {
+                Text(if (firstPattern == null) "Draw New 3×3 Pattern" else "Redraw Pattern to Confirm")
+            },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (firstPattern == null) "Connect at least 4 dots" else "Draw the same pattern again",
+                        fontSize = 13.sp,
+                        color = Color(0xFF94A3B8)
+                    )
+                    if (setupError != null) {
+                        Text(setupError!!, color = Color(0xFFF87171), fontSize = 12.sp)
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    PatternGridCanvas(
+                        modifier = Modifier.size(230.dp),
+                        invisiblePath = false,
+                        isError = setupError != null,
+                        onPatternFinished = { seq ->
+                            if (seq.split("-").size < 4) {
+                                setupError = "Connect at least 4 dots"
+                            } else if (firstPattern == null) {
+                                firstPattern = seq
+                                setupError = null
+                            } else if (firstPattern == seq) {
+                                prefs.setMasterPattern(seq)
+                                usePattern = true
+                                showPatternSetup = false
+                            } else {
+                                setupError = "Patterns did not match. Start again."
+                                firstPattern = null
+                            }
+                        }
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showPatternSetup = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -780,7 +940,61 @@ fun SecurityVaultTab(prefs: LockPrefs) {
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Card 1: Anti-Tamper Settings & Uninstall Guard
+        // Card 1: 3x3 Pattern Lock + Invisible Path Mode
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("3×3 Pattern Lock Mode", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Text(
+                                "Unlock apps with a 3×3 gesture pattern instead of typing a 4-digit PIN.",
+                                fontSize = 13.sp,
+                                color = Color(0xFF94A3B8)
+                            )
+                        }
+                        Switch(
+                            checked = usePattern,
+                            onCheckedChange = { enable ->
+                                if (enable && !prefs.hasMasterPattern()) {
+                                    showPatternSetup = true
+                                } else {
+                                    prefs.isPatternLockEnabled = enable
+                                    usePattern = enable
+                                }
+                            }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(onClick = { showPatternSetup = true }) {
+                        Text(if (prefs.hasMasterPattern()) "Redraw / Change Pattern" else "Set 3×3 Pattern")
+                    }
+                    if (usePattern) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Invisible Pattern Path (Anti-Shoulder Surf)", fontSize = 13.sp)
+                            Switch(
+                                checked = invisiblePath,
+                                onCheckedChange = {
+                                    invisiblePath = it
+                                    prefs.isInvisiblePatternEnabled = it
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Card 2: Anti-Tamper Settings & Uninstall Guard
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -809,7 +1023,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 2: Offline Recovery Security Question
+        // Card 3: Offline Recovery Security Question
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -824,7 +1038,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                         }
                     }
                     Text(
-                        "Lets you reset a forgotten Master PIN directly from the lock screen.",
+                        "Lets you reset a forgotten Master PIN or Pattern directly from the lock screen.",
                         fontSize = 13.sp,
                         color = Color(0xFF94A3B8)
                     )
@@ -867,7 +1081,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 3: Notification Content Shield
+        // Card 4: Notification Content Shield
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -908,7 +1122,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 4: Calculator Disguise Icon
+        // Card 5: Calculator Disguise Icon
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -938,7 +1152,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 5: Decoy / Kid-Safe Profile
+        // Card 6: Decoy / Kid-Safe Profile
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -1012,7 +1226,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 6: Intruder Selfie
+        // Card 7: Intruder Selfie
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -1024,7 +1238,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Intruder Selfie", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                             Text(
-                                "Silently snaps a front-camera photo after 3 wrong PIN attempts.",
+                                "Silently snaps a front-camera photo after 3 wrong PIN/Pattern attempts.",
                                 fontSize = 13.sp,
                                 color = Color(0xFF94A3B8)
                             )
@@ -1053,7 +1267,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 7: Intruder Logs
+        // Card 8: Intruder Logs
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
