@@ -40,6 +40,12 @@ class LockMonitorService : Service() {
         private val unlockedTimestamps = ConcurrentHashMap<String, Long>()
         @Volatile var isOverlayShowing: Boolean = false
 
+        private val TAMPER_PACKAGES = setOf(
+            "com.android.settings",
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller"
+        )
+
         fun markAppUnlocked(pkg: String) {
             unlockedTimestamps[pkg] = System.currentTimeMillis()
         }
@@ -137,18 +143,16 @@ class LockMonitorService : Service() {
             return
         }
 
+        val isTamperProtected = prefs.isAntiTamperEnabled && TAMPER_PACKAGES.contains(targetPkg)
         val isMindful = prefs.getMindfulPackages().contains(targetPkg)
         val isGuest = prefs.isGuestModeActive
-        val requiresPinLock = if (isGuest) {
-            prefs.getGuestPackages().contains(targetPkg) || prefs.getLockedPackages().contains(targetPkg)
-        } else {
-            if (!prefs.getLockedPackages().contains(targetPkg)) {
-                false
-            } else if (ZoneEvaluator.isInTrustedZone(this, prefs)) {
-                false
-            } else {
-                true
-            }
+
+        val requiresPinLock = when {
+            isTamperProtected -> true
+            isGuest -> prefs.getGuestPackages().contains(targetPkg) || prefs.getLockedPackages().contains(targetPkg)
+            !prefs.getLockedPackages().contains(targetPkg) -> false
+            ZoneEvaluator.isInTrustedZone(this, prefs) -> false
+            else -> true
         }
 
         if (!requiresPinLock && !isMindful) return
@@ -164,7 +168,7 @@ class LockMonitorService : Service() {
         val lockIntent = Intent(this, LockOverlayActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
             putExtra(LockOverlayActivity.EXTRA_TARGET_PKG, targetPkg)
-            putExtra(LockOverlayActivity.EXTRA_MINDFUL_PAUSE, isMindful)
+            putExtra(LockOverlayActivity.EXTRA_MINDFUL_PAUSE, isMindful && !isTamperProtected)
             putExtra(LockOverlayActivity.EXTRA_PIN_REQUIRED, requiresPinLock)
         }
         startActivity(lockIntent)

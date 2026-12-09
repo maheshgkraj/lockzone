@@ -2,6 +2,7 @@ package com.maheshgkraj.lockzone
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
@@ -60,6 +61,12 @@ class LockOverlayActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Prevent screenshots & recent-apps thumbnail leaks of the PIN pad
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
+
         prefs = LockPrefs(this)
         targetPkg = intent.getStringExtra(EXTRA_TARGET_PKG) ?: ""
         disablingGuestMode = intent.getBooleanExtra(EXTRA_DISABLE_GUEST_MODE, false)
@@ -87,7 +94,19 @@ class LockOverlayActivity : AppCompatActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 var pauseCompleted by remember { mutableStateOf(!mindfulPause) }
+                var showRecoveryDialog by remember { mutableStateOf(false) }
                 val isUnlocked by unlockSuccessState
+
+                if (showRecoveryDialog) {
+                    PinRecoveryDialog(
+                        prefs = prefs,
+                        onDismiss = { showRecoveryDialog = false },
+                        onResetSuccess = {
+                            showRecoveryDialog = false
+                            triggerAnimatedUnlock()
+                        }
+                    )
+                }
 
                 if (!pauseCompleted) {
                     MindfulPauseScreen(
@@ -114,7 +133,9 @@ class LockOverlayActivity : AppCompatActivity() {
                             else -> "Enter PIN or Use Fingerprint"
                         },
                         showFingerprint = prefs.isBiometricEnabled && canUseBiometric(),
+                        showForgotPin = prefs.hasRecoveryQuestion() && !isUnlocked,
                         isUnlocked = isUnlocked,
+                        onForgotPinClick = { showRecoveryDialog = true },
                         onPinSubmitted = { pin ->
                             when {
                                 prefs.verifyMasterPin(pin) -> {
@@ -240,6 +261,63 @@ class LockOverlayActivity : AppCompatActivity() {
 }
 
 @Composable
+fun PinRecoveryDialog(
+    prefs: LockPrefs,
+    onDismiss: () -> Unit,
+    onResetSuccess: () -> Unit
+) {
+    var answer by remember { mutableStateOf("") }
+    var newPin by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Reset Master PIN") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Security Question: ${prefs.getRecoveryQuestion()}",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp
+                )
+                OutlinedTextField(
+                    value = answer,
+                    onValueChange = { answer = it; err = null },
+                    label = { Text("Your Answer") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = newPin,
+                    onValueChange = { newPin = it.filter { c -> c.isDigit() }.take(4); err = null },
+                    label = { Text("New 4-Digit Master PIN") },
+                    singleLine = true
+                )
+                if (err != null) {
+                    Text(err!!, color = Color(0xFFF87171), fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                when {
+                    !prefs.verifyRecoveryAnswer(answer) -> err = "Incorrect security answer"
+                    newPin.length != 4 -> err = "Enter a 4-digit PIN"
+                    else -> {
+                        prefs.setMasterPin(newPin)
+                        onResetSuccess()
+                    }
+                }
+            }) {
+                Text("Reset & Unlock")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
 fun AnimatedBiometricScanner(
     isUnlocked: Boolean,
     showFingerprint: Boolean,
@@ -288,7 +366,6 @@ fun AnimatedBiometricScanner(
             val baseRadius = size.minDimension * 0.30f
             val maxRadius = size.minDimension * 0.49f
 
-            // Expanding sonar ring 1
             val r1 = baseRadius + (maxRadius - baseRadius) * pulseProgress
             drawCircle(
                 color = accentColor.copy(alpha = (1f - pulseProgress) * 0.55f),
@@ -297,7 +374,6 @@ fun AnimatedBiometricScanner(
                 style = Stroke(width = 2.5.dp.toPx())
             )
 
-            // Expanding sonar ring 2 (phase-shifted)
             val p2 = (pulseProgress + 0.5f) % 1f
             val r2 = baseRadius + (maxRadius - baseRadius) * p2
             drawCircle(
@@ -307,7 +383,6 @@ fun AnimatedBiometricScanner(
                 style = Stroke(width = 2.dp.toPx())
             )
 
-            // Core glowing disc
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
@@ -321,7 +396,6 @@ fun AnimatedBiometricScanner(
                 center = center
             )
 
-            // Sweeping laser scan beam while scanning
             if (showFingerprint && !isUnlocked) {
                 val beamY = center.y - baseRadius * 0.65f + (baseRadius * 1.3f * scanLineRatio)
                 drawLine(
@@ -431,7 +505,9 @@ fun LockPinScreen(
     appTitle: String,
     subtitle: String,
     showFingerprint: Boolean,
+    showForgotPin: Boolean,
     isUnlocked: Boolean,
+    onForgotPinClick: () -> Unit,
     onPinSubmitted: (String) -> Boolean,
     onTriggerFingerprint: () -> Unit
 ) {
@@ -471,7 +547,7 @@ fun LockPinScreen(
                     color = if (isUnlocked) Color(0xFF34D399) else Color(0xFF94A3B8)
                 )
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(22.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     repeat(4) { idx ->
@@ -492,8 +568,14 @@ fun LockPinScreen(
                 }
 
                 if (errorMsg != null) {
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(text = errorMsg!!, color = Color(0xFFF87171), fontSize = 13.sp)
+                }
+
+                if (showForgotPin) {
+                    TextButton(onClick = onForgotPinClick) {
+                        Text("Forgot PIN?", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                    }
                 }
             }
 
@@ -572,7 +654,7 @@ fun LockPinScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 }

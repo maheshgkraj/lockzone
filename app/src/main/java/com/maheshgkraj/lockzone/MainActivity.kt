@@ -15,6 +15,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -243,12 +244,18 @@ fun LockZoneDashboard(
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.Shield, contentDescription = null) },
-                    label = { Text("Security") }
+                    icon = { Icon(Icons.Default.EnhancedEncryption, contentDescription = null) },
+                    label = { Text("Vault") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
                     onClick = { selectedTab = 3 },
+                    icon = { Icon(Icons.Default.Shield, contentDescription = null) },
+                    label = { Text("Security") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 4,
+                    onClick = { selectedTab = 4 },
                     icon = { Icon(Icons.Default.HealthAndSafety, contentDescription = null) },
                     label = { Text("Health") }
                 )
@@ -272,11 +279,209 @@ fun LockZoneDashboard(
                         }
                     }
                 )
-                2 -> SecurityVaultTab(prefs)
-                3 -> ProtectionHealthTab(
+                2 -> EncryptedVaultTab()
+                3 -> SecurityVaultTab(prefs)
+                4 -> ProtectionHealthTab(
                     prefs = prefs,
                     onRefresh = { healthScore = ZoneEvaluator.calculateHealthScore(context) }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun EncryptedVaultTab() {
+    val context = LocalContext.current
+    var mediaItems by remember { mutableStateOf(PrivateVault.listMedia(context)) }
+    var noteItems by remember { mutableStateOf(PrivateVault.listNotes(context)) }
+    var previewBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var showNoteDialog by remember { mutableStateOf(false) }
+    var noteTitle by remember { mutableStateOf("") }
+    var noteBody by remember { mutableStateOf("") }
+
+    val docPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && PrivateVault.importDocument(context, uri)) {
+            mediaItems = PrivateVault.listMedia(context)
+        }
+    }
+
+    if (previewBytes != null) {
+        val bmp = remember(previewBytes) {
+            BitmapFactory.decodeByteArray(previewBytes, 0, previewBytes!!.size)?.asImageBitmap()
+        }
+        AlertDialog(
+            onDismissRequest = { previewBytes = null },
+            title = { Text("Decrypted Vault Preview") },
+            text = {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .clip(RoundedCornerShape(12.dp)),
+                        contentScale = ContentScale.Fit
+                    )
+                } else {
+                    Text("Encrypted document stored safely in AES-256 Vault.")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { previewBytes = null }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showNoteDialog) {
+        AlertDialog(
+            onDismissRequest = { showNoteDialog = false },
+            title = { Text("New Encrypted Note") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = noteTitle,
+                        onValueChange = { noteTitle = it },
+                        label = { Text("Title (e.g., Bank Locker / Passwords)") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = noteBody,
+                        onValueChange = { noteBody = it },
+                        label = { Text("Secret Note Content") },
+                        minLines = 3
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (PrivateVault.saveEncryptedNote(context, noteTitle, noteBody)) {
+                        noteItems = PrivateVault.listNotes(context)
+                        noteTitle = ""
+                        noteBody = ""
+                        showNoteDialog = false
+                    }
+                }) {
+                    Text("Encrypt & Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNoteDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("AES-256 Encrypted Private Vault", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "Hide sensitive photos, ID documents, and private notes encrypted with Android Keystore.",
+                        fontSize = 13.sp,
+                        color = Color(0xFF94A3B8)
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { docPicker.launch(arrayOf("image/*", "application/pdf")) }) {
+                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Hide Photo / PDF")
+                        }
+                        OutlinedButton(onClick = { showNoteDialog = true }) {
+                            Icon(Icons.Default.NoteAdd, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("New Note")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text("Encrypted Files (${mediaItems.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        }
+
+        if (mediaItems.isEmpty()) {
+            item {
+                Text("No hidden files yet.", fontSize = 13.sp, color = Color(0xFF94A3B8))
+            }
+        } else {
+            items(mediaItems, key = { it.file.absolutePath }) { item ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            previewBytes = PrivateVault.readDecryptedBytes(item)
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (item.isImage) Icons.Default.Image else Icons.Default.PictureAsPdf,
+                            contentDescription = null,
+                            tint = Color(0xFF38BDF8),
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.displayName, fontWeight = FontWeight.SemiBold)
+                            Text(item.dateLabel, fontSize = 11.sp, color = Color(0xFF94A3B8))
+                        }
+                        IconButton(onClick = {
+                            PrivateVault.deleteFile(item.file)
+                            mediaItems = PrivateVault.listMedia(context)
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text("Secure Notes (${noteItems.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        }
+
+        if (noteItems.isEmpty()) {
+            item {
+                Text("No encrypted notes yet.", fontSize = 13.sp, color = Color(0xFF94A3B8))
+            }
+        } else {
+            items(noteItems, key = { it.file.absolutePath }) { note ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(note.title, fontWeight = FontWeight.Bold)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(note.body, fontSize = 13.sp, color = Color(0xFFCBD5E1))
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(note.dateLabel, fontSize = 11.sp, color = Color(0xFF94A3B8))
+                        }
+                        IconButton(onClick = {
+                            PrivateVault.deleteFile(note.file)
+                            noteItems = PrivateVault.listNotes(context)
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete note")
+                        }
+                    }
+                }
             }
         }
     }
@@ -536,6 +741,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
     var hasCamPerm by remember { mutableStateOf(IntruderVault.hasCameraPermission(context)) }
     var records by remember { mutableStateOf(IntruderVault.listRecords(context)) }
 
+    var antiTamperEnabled by remember { mutableStateOf(prefs.isAntiTamperEnabled) }
     var shieldEnabled by remember { mutableStateOf(prefs.isNotificationShieldEnabled) }
     var hasNotifAccess by remember { mutableStateOf(NotificationShieldService.isNotificationAccessEnabled(context)) }
     var calcDisguised by remember { mutableStateOf(prefs.isCalculatorDisguised) }
@@ -543,6 +749,11 @@ fun SecurityVaultTab(prefs: LockPrefs) {
     var hasDecoy by remember { mutableStateOf(prefs.hasDecoyPin()) }
     var decoyInput by remember { mutableStateOf("") }
     var decoyMsg by remember { mutableStateOf<String?>(null) }
+
+    var hasRecovery by remember { mutableStateOf(prefs.hasRecoveryQuestion()) }
+    var questionInput by remember { mutableStateOf(prefs.getRecoveryQuestion().ifBlank { "What is your favorite teacher's name?" }) }
+    var answerInput by remember { mutableStateOf("") }
+    var recoveryMsg by remember { mutableStateOf<String?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -569,7 +780,94 @@ fun SecurityVaultTab(prefs: LockPrefs) {
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Card 1: Notification Content Shield
+        // Card 1: Anti-Tamper Settings & Uninstall Guard
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Anti-Tamper Settings Guard", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(
+                            "Locks Android Settings & Package Installer so nobody can force-stop or uninstall LockZone.",
+                            fontSize = 13.sp,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                    Switch(
+                        checked = antiTamperEnabled,
+                        onCheckedChange = { enable ->
+                            antiTamperEnabled = enable
+                            prefs.isAntiTamperEnabled = enable
+                        }
+                    )
+                }
+            }
+        }
+
+        // Card 2: Offline Recovery Security Question
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Offline PIN Recovery Question", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        if (hasRecovery) {
+                            Text("SET", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Text(
+                        "Lets you reset a forgotten Master PIN directly from the lock screen.",
+                        fontSize = 13.sp,
+                        color = Color(0xFF94A3B8)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = questionInput,
+                        onValueChange = { questionInput = it; recoveryMsg = null },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Security Question") },
+                        singleLine = true
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = answerInput,
+                            onValueChange = { answerInput = it; recoveryMsg = null },
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Secret Answer") },
+                            singleLine = true
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(onClick = {
+                            if (questionInput.isBlank() || answerInput.isBlank()) {
+                                recoveryMsg = "Enter both question & answer"
+                            } else {
+                                prefs.setRecoveryQuestion(questionInput, answerInput)
+                                hasRecovery = true
+                                answerInput = ""
+                                recoveryMsg = "Recovery question saved!"
+                            }
+                        }) {
+                            Text("Save")
+                        }
+                    }
+                    if (recoveryMsg != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(recoveryMsg!!, fontSize = 12.sp, color = Color(0xFF38BDF8))
+                    }
+                }
+            }
+        }
+
+        // Card 3: Notification Content Shield
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -610,7 +908,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 2: Calculator Disguise Icon
+        // Card 4: Calculator Disguise Icon
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -640,7 +938,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 3: Decoy / Kid-Safe Profile
+        // Card 5: Decoy / Kid-Safe Profile
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -714,7 +1012,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 4: Intruder Selfie
+        // Card 6: Intruder Selfie
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -755,7 +1053,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 5: Intruder Logs
+        // Card 7: Intruder Logs
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),

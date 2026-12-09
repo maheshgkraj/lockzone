@@ -9,18 +9,18 @@ class LockPrefs(context: Context) {
     fun hasMasterPin(): Boolean = prefs.getString("master_pin_hash", null) != null
 
     fun setMasterPin(pin: String) {
-        prefs.edit().putString("master_pin_hash", hashPin(pin)).apply()
+        prefs.edit().putString("master_pin_hash", hashText(pin)).apply()
     }
 
     fun verifyMasterPin(pin: String): Boolean {
         val saved = prefs.getString("master_pin_hash", null) ?: return false
-        return saved == hashPin(pin)
+        return saved == hashText(pin)
     }
 
     fun hasDecoyPin(): Boolean = prefs.getString("decoy_pin_hash", null) != null
 
     fun setDecoyPin(pin: String) {
-        prefs.edit().putString("decoy_pin_hash", hashPin(pin)).apply()
+        prefs.edit().putString("decoy_pin_hash", hashText(pin)).apply()
     }
 
     fun clearDecoyPin() {
@@ -29,12 +29,38 @@ class LockPrefs(context: Context) {
 
     fun verifyDecoyPin(pin: String): Boolean {
         val saved = prefs.getString("decoy_pin_hash", null) ?: return false
-        return saved == hashPin(pin)
+        return saved == hashText(pin)
+    }
+
+    fun hasRecoveryQuestion(): Boolean =
+        !prefs.getString("recovery_question", null).isNullOrBlank() &&
+        !prefs.getString("recovery_answer_hash", null).isNullOrBlank()
+
+    fun getRecoveryQuestion(): String =
+        prefs.getString("recovery_question", "") ?: ""
+
+    fun setRecoveryQuestion(question: String, answer: String) {
+        val cleanQ = question.trim()
+        val cleanA = answer.trim().lowercase()
+        if (cleanQ.isEmpty() || cleanA.isEmpty()) return
+        prefs.edit()
+            .putString("recovery_question", cleanQ)
+            .putString("recovery_answer_hash", hashText(cleanA))
+            .apply()
+    }
+
+    fun verifyRecoveryAnswer(answer: String): Boolean {
+        val saved = prefs.getString("recovery_answer_hash", null) ?: return false
+        return saved == hashText(answer.trim().lowercase())
     }
 
     var isProtectionEnabled: Boolean
         get() = prefs.getBoolean("protection_enabled", false)
         set(value) = prefs.edit().putBoolean("protection_enabled", value).apply()
+
+    var isAntiTamperEnabled: Boolean
+        get() = prefs.getBoolean("anti_tamper_enabled", false)
+        set(value) = prefs.edit().putBoolean("anti_tamper_enabled", value).apply()
 
     var isGuestModeActive: Boolean
         get() = prefs.getBoolean("guest_mode_active", false)
@@ -117,8 +143,8 @@ class LockPrefs(context: Context) {
         prefs.edit().putStringSet("trusted_wifis", current).apply()
     }
 
-    private fun hashPin(pin: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(pin.toByteArray())
+    private fun hashText(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
         return digest.joinToString("") { "%02x".format(it) }
     }
 }
