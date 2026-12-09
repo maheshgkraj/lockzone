@@ -30,7 +30,7 @@ class BillingManager(
     private val _isProFlow = MutableStateFlow(prefs.hasProAccess())
     val isProFlow: StateFlow<Boolean> = _isProFlow.asStateFlow()
 
-    private val _priceLabelFlow = MutableStateFlow("₹99 / $2.99")
+    private val _priceLabelFlow = MutableStateFlow("â‚¹99 / $2.99")
     val priceLabelFlow: StateFlow<String> = _priceLabelFlow.asStateFlow()
 
     private val _statusMsgFlow = MutableStateFlow<String?>(null)
@@ -76,9 +76,9 @@ class BillingManager(
             .setProductList(productList)
             .build()
 
-        billingClient.queryProductDetailsAsync(params) { billingResult, queryResult ->
+        billingClient.queryProductDetailsAsync(params) { billingResult, productDetailsList ->
             if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                val details = queryResult.productDetailsList.firstOrNull()
+                val details = productDetailsList.firstOrNull()
                 if (details != null) {
                     productDetails = details
                     details.oneTimePurchaseOfferDetails?.formattedPrice?.let { price ->
