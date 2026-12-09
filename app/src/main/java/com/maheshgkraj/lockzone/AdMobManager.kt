@@ -16,7 +16,7 @@ import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 
 object AdMobManager {
 
-    // Google Official Test Ad Unit IDs — Replace with your real AdMob Unit IDs before Play Store production
+    // Google Official Test Ad Unit IDs â€” Replace with your real AdMob Unit IDs before Play Store production
     const val BANNER_AD_UNIT_ID = "ca-app-pub-3940256099942544/9214589741"
     const val REWARDED_AD_UNIT_ID = "ca-app-pub-3940256099942544/5224354917"
 
@@ -78,7 +78,7 @@ fun AdaptiveBannerSlot(modifier: Modifier = Modifier) {
             val widthDp = (ctx.resources.displayMetrics.widthPixels / density).toInt().coerceAtLeast(320)
             AdView(ctx).apply {
                 adUnitId = AdMobManager.BANNER_AD_UNIT_ID
-                setAdSize(AdSize.getLargeAnchoredAdaptiveBannerAdSize(ctx, widthDp))
+                setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(ctx, widthDp))
                 loadAd(AdRequest.Builder().build())
             }
         }

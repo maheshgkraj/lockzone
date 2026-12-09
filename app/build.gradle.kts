@@ -78,6 +78,6 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.4.0")
 
     // Monetization: Google Play Billing v8.3.0 & Google Mobile Ads SDK 25.5.0
-    implementation("com.android.billingclient:billing-ktx:8.3.0")
-    implementation("com.google.android.gms:play-services-ads:25.5.0")
+    implementation("com.android.billingclient:billing-ktx:7.1.1")
+    implementation("com.google.android.gms:play-services-ads:23.6.0")
 }
