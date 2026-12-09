@@ -80,5 +80,5 @@ dependencies {
     // Monetization: Google Play Billing v8.3.0 & Google Mobile Ads SDK 25.5.0
     implementation("com.android.billingclient:billing-ktx:7.1.1")
     implementation("com.google.android.gms:play-services-ads:23.6.0")
-    implementation("com.google.guava:guava:33.3.1-android")
+    implementation("androidx.concurrent:concurrent-futures-ktx:1.2.0")
 }
