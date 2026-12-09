@@ -1,12 +1,18 @@
 package com.maheshgkraj.lockzone
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
-import androidx.camera.lifecycle.ProcessCameraProvider
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.media.ImageReader
+import android.os.Handler
+import android.os.HandlerThread
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import java.io.File
@@ -34,6 +40,7 @@ object IntruderVault {
         return dir
     }
 
+    @SuppressLint("MissingPermission")
     fun captureSilentSelfie(
         context: Context,
         lifecycleOwner: LifecycleOwner,
@@ -41,49 +48,94 @@ object IntruderVault {
     ) {
         if (!hasCameraPermission(context)) return
 
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-        cameraProviderFuture.addListener({
-            try {
-                val cameraProvider = cameraProviderFuture.get()
-                if (!cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) return@addListener
+        try {
+            val appCtx = context.applicationContext
+            val cameraManager = appCtx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val frontCameraId = cameraManager.cameraIdList.firstOrNull { id ->
+                val facing = cameraManager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.LENS_FACING)
+                facing == CameraCharacteristics.LENS_FACING_FRONT
+            } ?: return
 
-                val imageCapture = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    .setFlashMode(ImageCapture.FLASH_MODE_OFF)
-                    .build()
+            val thread = HandlerThread("LockZoneIntruderCam").apply { start() }
+            val handler = Handler(thread.looper)
 
-                cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(
-                    lifecycleOwner,
-                    CameraSelector.DEFAULT_FRONT_CAMERA,
-                    imageCapture
-                )
+            val imageReader = ImageReader.newInstance(640, 480, ImageFormat.JPEG, 1)
+            var activeDevice: CameraDevice? = null
 
-                val safeApp = targetAppName
-                    .replace(Regex("[^a-zA-Z0-9_-]"), "_")
-                    .take(24)
-                    .ifBlank { "Protected_App" }
-                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                val photoFile = File(getVaultDir(context), "__.jpg")
-
-                val outputOptions = ImageCapture.OutputFileOptions.Builder(photoFile).build()
-                imageCapture.takePicture(
-                    outputOptions,
-                    ContextCompat.getMainExecutor(context),
-                    object : ImageCapture.OnImageSavedCallback {
-                        override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                            cameraProvider.unbindAll()
-                        }
-
-                        override fun onError(exception: ImageCaptureException) {
-                            cameraProvider.unbindAll()
-                        }
-                    }
-                )
-            } catch (_: Exception) {
-                // Fail silently so lock overlay remains uninterrupted
+            fun cleanup() {
+                try { activeDevice?.close() } catch (_: Exception) {}
+                try { imageReader.close() } catch (_: Exception) {}
+                try { thread.quitSafely() } catch (_: Exception) {}
             }
-        }, ContextCompat.getMainExecutor(context))
+
+            imageReader.setOnImageAvailableListener({ reader ->
+                try {
+                    val image = reader.acquireLatestImage()
+                    if (image != null) {
+                        val buffer = image.planes[0].buffer
+                        val bytes = ByteArray(buffer.remaining())
+                        buffer.get(bytes)
+                        image.close()
+
+                        val safeApp = targetAppName
+                            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                            .take(24)
+                            .ifBlank { "Protected_App" }
+                        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                        val photoFile = File(getVaultDir(appCtx), "${stamp}__${safeApp}.jpg")
+                        photoFile.writeBytes(bytes)
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    cleanup()
+                }
+            }, handler)
+
+            cameraManager.openCamera(frontCameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    activeDevice = camera
+                    try {
+                        val surface = imageReader.surface
+                        val captureBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                            addTarget(surface)
+                            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                        }
+                        @Suppress("DEPRECATION")
+                        camera.createCaptureSession(
+                            listOf(surface),
+                            object : CameraCaptureSession.StateCallback() {
+                                override fun onConfigured(session: CameraCaptureSession) {
+                                    try {
+                                        session.capture(captureBuilder.build(), null, handler)
+                                    } catch (_: Exception) {
+                                        cleanup()
+                                    }
+                                }
+
+                                override fun onConfigureFailed(session: CameraCaptureSession) {
+                                    cleanup()
+                                }
+                            },
+                            handler
+                        )
+                    } catch (_: Exception) {
+                        cleanup()
+                    }
+                }
+
+                override fun onDisconnected(camera: CameraDevice) {
+                    cleanup()
+                }
+
+                override fun onError(camera: CameraDevice, error: Int) {
+                    cleanup()
+                }
+            }, handler)
+        } catch (_: Exception) {
+            // Fail silently so lock overlay remains uninterrupted
+        }
     }
 
     fun listRecords(context: Context): List<IntruderRecord> {
