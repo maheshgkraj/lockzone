@@ -6,6 +6,22 @@ import java.security.MessageDigest
 class LockPrefs(context: Context) {
     private val prefs = context.getSharedPreferences("lockzone_prefs", Context.MODE_PRIVATE)
 
+    // Monetization Entitlements
+    var isLifetimePro: Boolean
+        get() = prefs.getBoolean("is_lifetime_pro", false)
+        set(value) = prefs.edit().putBoolean("is_lifetime_pro", value).apply()
+
+    var rewardedProExpiresAt: Long
+        get() = prefs.getLong("rewarded_pro_expires_at", 0L)
+        set(value) = prefs.edit().putLong("rewarded_pro_expires_at", value).apply()
+
+    fun grantRewardedPro24Hours() {
+        rewardedProExpiresAt = System.currentTimeMillis() + 24L * 60L * 60L * 1000L
+    }
+
+    fun hasProAccess(): Boolean =
+        isLifetimePro || System.currentTimeMillis() < rewardedProExpiresAt
+
     fun hasMasterPin(): Boolean = prefs.getString("master_pin_hash", null) != null
 
     fun setMasterPin(pin: String) {
@@ -76,7 +92,6 @@ class LockPrefs(context: Context) {
         return saved == hashText(answer.trim().lowercase())
     }
 
-    // Time-Based Auto-Lock Schedule (Minutes from midnight: e.g., 540 = 09:00, 1020 = 17:00)
     var isScheduleEnabled: Boolean
         get() = prefs.getBoolean("schedule_enabled", false)
         set(value) = prefs.edit().putBoolean("schedule_enabled", value).apply()

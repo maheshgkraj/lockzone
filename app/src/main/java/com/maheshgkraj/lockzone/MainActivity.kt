@@ -1,6 +1,7 @@
 package com.maheshgkraj.lockzone
 
 import android.Manifest
+import android.app.Activity
 import android.app.TimePickerDialog
 import android.content.ComponentName
 import android.content.Context
@@ -52,9 +53,16 @@ data class AppEntry(
 )
 
 class MainActivity : ComponentActivity() {
+
+    private lateinit var prefs: LockPrefs
+    private lateinit var billingManager: BillingManager
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prefs = LockPrefs(this)
+        prefs = LockPrefs(this)
+        billingManager = BillingManager(this, prefs)
+        billingManager.startConnection()
+        AdMobManager.initialize(this)
         scheduleWatchdog()
 
         setContent {
@@ -72,6 +80,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     LockZoneDashboard(
                         prefs = prefs,
+                        billingManager = billingManager,
                         onServiceToggle = { enabled ->
                             prefs.isProtectionEnabled = enabled
                             if (enabled) startMonitorService()
@@ -81,6 +90,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        billingManager.destroy()
+        super.onDestroy()
     }
 
     private fun startMonitorService() {
@@ -176,13 +190,21 @@ fun PinSetupScreen(onPinCreated: (String) -> Unit) {
 @Composable
 fun LockZoneDashboard(
     prefs: LockPrefs,
+    billingManager: BillingManager,
     onServiceToggle: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity
+    val isPro by billingManager.isProFlow.collectAsState()
+    val priceLabel by billingManager.priceLabelFlow.collectAsState()
+    val billingStatus by billingManager.statusMsgFlow.collectAsState()
+
     var selectedTab by remember { mutableIntStateOf(0) }
     var protectionActive by remember { mutableStateOf(prefs.isProtectionEnabled) }
     var guestModeActive by remember { mutableStateOf(prefs.isGuestModeActive) }
     var healthScore by remember { mutableIntStateOf(ZoneEvaluator.calculateHealthScore(context)) }
+    var showProSheet by remember { mutableStateOf(false) }
+    var adStatusMsg by remember { mutableStateOf<String?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -193,10 +215,85 @@ fun LockZoneDashboard(
                 }
                 healthScore = ZoneEvaluator.calculateHealthScore(context)
                 guestModeActive = prefs.isGuestModeActive
+                billingManager.refreshEntitlementState()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (showProSheet) {
+        AlertDialog(
+            onDismissRequest = { showProSheet = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.WorkspacePremium, contentDescription = null, tint = Color(0xFFFBBF24))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("LockZone Pro")
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isPro) "Pro Access is ACTIVE on this device."
+                        else "Upgrade once to remove all ads forever and unlock all smart privacy tools:",
+                        fontSize = 14.sp
+                    )
+                    Text("• Zero Ads across the entire app", fontSize = 13.sp, color = Color(0xFFCBD5E1))
+                    Text("• Trusted Wi-Fi Zones & Time Schedules", fontSize = 13.sp, color = Color(0xFFCBD5E1))
+                    Text("• Notification Shield & Calculator Disguise", fontSize = 13.sp, color = Color(0xFFCBD5E1))
+                    Text("• Decoy PIN & Kid-Safe Launcher", fontSize = 13.sp, color = Color(0xFFCBD5E1))
+                    Text("• Unlimited AES-256 Vault & Intruder Logs", fontSize = 13.sp, color = Color(0xFFCBD5E1))
+
+                    if (billingStatus != null) {
+                        Text(billingStatus!!, fontSize = 12.sp, color = Color(0xFF38BDF8))
+                    }
+                    if (adStatusMsg != null) {
+                        Text(adStatusMsg!!, fontSize = 12.sp, color = Color(0xFF34D399))
+                    }
+
+                    if (!isPro && activity != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { billingManager.launchPurchaseFlow(activity) }
+                        ) {
+                            Text("Unlock Lifetime Pro ($priceLabel)")
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                AdMobManager.showRewardedProPass(
+                                    activity = activity,
+                                    onRewardGranted = {
+                                        prefs.grantRewardedPro24Hours()
+                                        billingManager.refreshEntitlementState()
+                                        adStatusMsg = "24-Hour Pro Pass Unlocked!"
+                                    },
+                                    onUnavailable = {
+                                        adStatusMsg = "Loading rewarded video... try again in a moment."
+                                    }
+                                )
+                            }
+                        ) {
+                            Icon(Icons.Default.PlayCircleOutline, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Watch Ad for 24h Pro Pass")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { billingManager.restorePurchases() }) {
+                    Text("Restore Purchase")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showProSheet = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 
     Scaffold(
@@ -204,7 +301,18 @@ fun LockZoneDashboard(
             TopAppBar(
                 title = {
                     Column {
-                        Text("LockZone", fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("LockZone", fontWeight = FontWeight.Bold)
+                            if (isPro) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "PRO",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFFFBBF24)
+                                )
+                            }
+                        }
                         Text(
                             text = when {
                                 guestModeActive -> "Guest Hand-Over Mode ON"
@@ -219,6 +327,13 @@ fun LockZoneDashboard(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showProSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Default.WorkspacePremium,
+                            contentDescription = "LockZone Pro",
+                            tint = if (isPro) Color(0xFFFBBF24) else Color(0xFF94A3B8)
+                        )
+                    }
                     Switch(
                         checked = protectionActive,
                         onCheckedChange = {
@@ -230,37 +345,42 @@ fun LockZoneDashboard(
             )
         },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.Apps, contentDescription = null) },
-                    label = { Text("Apps") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.WifiLock, contentDescription = null) },
-                    label = { Text("Smart") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.EnhancedEncryption, contentDescription = null) },
-                    label = { Text("Vault") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Default.Shield, contentDescription = null) },
-                    label = { Text("Security") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 4,
-                    onClick = { selectedTab = 4 },
-                    icon = { Icon(Icons.Default.HealthAndSafety, contentDescription = null) },
-                    label = { Text("Health") }
-                )
+            Column {
+                if (!isPro) {
+                    AdaptiveBannerSlot()
+                }
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = { Icon(Icons.Default.Apps, contentDescription = null) },
+                        label = { Text("Apps") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        icon = { Icon(Icons.Default.WifiLock, contentDescription = null) },
+                        label = { Text("Smart") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        icon = { Icon(Icons.Default.EnhancedEncryption, contentDescription = null) },
+                        label = { Text("Vault") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
+                        icon = { Icon(Icons.Default.Shield, contentDescription = null) },
+                        label = { Text("Security") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 4,
+                        onClick = { selectedTab = 4 },
+                        icon = { Icon(Icons.Default.HealthAndSafety, contentDescription = null) },
+                        label = { Text("Health") }
+                    )
+                }
             }
         }
     ) { padding ->
@@ -269,6 +389,8 @@ fun LockZoneDashboard(
                 0 -> AppsLockTab(prefs)
                 1 -> SmartModesTab(
                     prefs = prefs,
+                    isPro = isPro,
+                    onRequestPro = { showProSheet = true },
                     guestModeActive = guestModeActive,
                     onGuestModeChanged = { active ->
                         prefs.isGuestModeActive = active
@@ -281,8 +403,15 @@ fun LockZoneDashboard(
                         }
                     }
                 )
-                2 -> EncryptedVaultTab()
-                3 -> SecurityVaultTab(prefs)
+                2 -> EncryptedVaultTab(
+                    isPro = isPro,
+                    onRequestPro = { showProSheet = true }
+                )
+                3 -> SecurityVaultTab(
+                    prefs = prefs,
+                    isPro = isPro,
+                    onRequestPro = { showProSheet = true }
+                )
                 4 -> ProtectionHealthTab(
                     prefs = prefs,
                     onRefresh = { healthScore = ZoneEvaluator.calculateHealthScore(context) }
@@ -293,7 +422,10 @@ fun LockZoneDashboard(
 }
 
 @Composable
-fun EncryptedVaultTab() {
+fun EncryptedVaultTab(
+    isPro: Boolean,
+    onRequestPro: () -> Unit
+) {
     val context = LocalContext.current
     var mediaItems by remember { mutableStateOf(PrivateVault.listMedia(context)) }
     var noteItems by remember { mutableStateOf(PrivateVault.listNotes(context)) }
@@ -301,6 +433,9 @@ fun EncryptedVaultTab() {
     var showNoteDialog by remember { mutableStateOf(false) }
     var noteTitle by remember { mutableStateOf("") }
     var noteBody by remember { mutableStateOf("") }
+
+    val totalVaultCount = mediaItems.size + noteItems.size
+    val reachedFreeLimit = !isPro && totalVaultCount >= 5
 
     val docPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -386,18 +521,27 @@ fun EncryptedVaultTab() {
                     Text("AES-256 Encrypted Private Vault", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "Hide sensitive photos, ID documents, and private notes encrypted with Android Keystore.",
+                        text = if (isPro)
+                            "Unlimited hardware-encrypted photos, PDFs, and private notes."
+                        else
+                            "Free tier includes up to 5 encrypted items ($totalVaultCount/5 used).",
                         fontSize = 13.sp,
                         color = Color(0xFF94A3B8)
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(onClick = { docPicker.launch(arrayOf("image/*", "application/pdf")) }) {
+                        Button(onClick = {
+                            if (reachedFreeLimit) onRequestPro()
+                            else docPicker.launch(arrayOf("image/*", "application/pdf"))
+                        }) {
                             Icon(Icons.Default.AddPhotoAlternate, contentDescription = null)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Hide Photo / PDF")
                         }
-                        OutlinedButton(onClick = { showNoteDialog = true }) {
+                        OutlinedButton(onClick = {
+                            if (reachedFreeLimit) onRequestPro()
+                            else showNoteDialog = true
+                        }) {
                             Icon(Icons.Default.NoteAdd, contentDescription = null)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("New Note")
@@ -642,6 +786,8 @@ fun AppsLockTab(prefs: LockPrefs) {
 @Composable
 fun SmartModesTab(
     prefs: LockPrefs,
+    isPro: Boolean,
+    onRequestPro: () -> Unit,
     guestModeActive: Boolean,
     onGuestModeChanged: (Boolean) -> Unit
 ) {
@@ -694,7 +840,7 @@ fun SmartModesTab(
             }
         }
 
-        // Card 2: Time-Based Auto-Lock Schedules
+        // Card 2: Time-Based Auto-Lock Schedules (Pro)
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -704,7 +850,13 @@ fun SmartModesTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Time-Based Auto-Lock Schedule", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Time-Based Auto-Lock Schedule", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                if (!isPro) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("PRO", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFBBF24))
+                                }
+                            }
                             Text(
                                 "Automatically lock Clock-marked apps during work/study hours or overnight sleep.",
                                 fontSize = 13.sp,
@@ -712,10 +864,14 @@ fun SmartModesTab(
                             )
                         }
                         Switch(
-                            checked = scheduleEnabled,
-                            onCheckedChange = {
-                                scheduleEnabled = it
-                                prefs.isScheduleEnabled = it
+                            checked = scheduleEnabled && isPro,
+                            onCheckedChange = { wantEnable ->
+                                if (wantEnable && !isPro) {
+                                    onRequestPro()
+                                } else {
+                                    scheduleEnabled = wantEnable
+                                    prefs.isScheduleEnabled = wantEnable
+                                }
                             }
                         )
                     }
@@ -728,6 +884,10 @@ fun SmartModesTab(
                         OutlinedButton(
                             modifier = Modifier.weight(1f),
                             onClick = {
+                                if (!isPro) {
+                                    onRequestPro()
+                                    return@OutlinedButton
+                                }
                                 TimePickerDialog(
                                     context,
                                     { _, h, m ->
@@ -745,6 +905,10 @@ fun SmartModesTab(
                         OutlinedButton(
                             modifier = Modifier.weight(1f),
                             onClick = {
+                                if (!isPro) {
+                                    onRequestPro()
+                                    return@OutlinedButton
+                                }
                                 TimePickerDialog(
                                     context,
                                     { _, h, m ->
@@ -773,11 +937,17 @@ fun SmartModesTab(
             }
         }
 
-        // Card 3: Trusted Wi-Fi Zones
+        // Card 3: Trusted Wi-Fi Zones (Pro)
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Trusted Wi-Fi Zones", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Trusted Wi-Fi Zones", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        if (!isPro) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("PRO", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFBBF24))
+                        }
+                    }
                     Text(
                         "Automatically pause App Lock when connected to your Home or Office Wi-Fi.",
                         fontSize = 13.sp,
@@ -787,14 +957,18 @@ fun SmartModesTab(
 
                     if (!ZoneEvaluator.hasLocationPermission(context)) {
                         OutlinedButton(onClick = {
-                            locationLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                            if (!isPro) onRequestPro()
+                            else locationLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                         }) {
                             Text("Grant Location Permission to Detect Wi-Fi Name")
                         }
                     } else if (currentSsid != null) {
                         Button(onClick = {
-                            prefs.addTrustedWifi(currentSsid)
-                            trustedWifis = prefs.getTrustedWifiSsids()
+                            if (!isPro) onRequestPro()
+                            else {
+                                prefs.addTrustedWifi(currentSsid)
+                                trustedWifis = prefs.getTrustedWifiSsids()
+                            }
                         }) {
                             Text("+ Trust Current Wi-Fi ($currentSsid)")
                         }
@@ -811,9 +985,13 @@ fun SmartModesTab(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Button(onClick = {
-                            prefs.addTrustedWifi(manualSsid)
-                            trustedWifis = prefs.getTrustedWifiSsids()
-                            manualSsid = ""
+                            if (!isPro) {
+                                onRequestPro()
+                            } else {
+                                prefs.addTrustedWifi(manualSsid)
+                                trustedWifis = prefs.getTrustedWifiSsids()
+                                manualSsid = ""
+                            }
                         }) {
                             Text("Add")
                         }
@@ -842,11 +1020,18 @@ fun SmartModesTab(
 }
 
 @Composable
-fun SecurityVaultTab(prefs: LockPrefs) {
+fun SecurityVaultTab(
+    prefs: LockPrefs,
+    isPro: Boolean,
+    onRequestPro: () -> Unit
+) {
     val context = LocalContext.current
     var selfieEnabled by remember { mutableStateOf(prefs.isIntruderSelfieEnabled) }
     var hasCamPerm by remember { mutableStateOf(IntruderVault.hasCameraPermission(context)) }
-    var records by remember { mutableStateOf(IntruderVault.listRecords(context)) }
+    val allRecords = remember(selfieEnabled, isPro) { IntruderVault.listRecords(context) }
+    var visibleRecords by remember(allRecords, isPro) {
+        mutableStateOf(if (isPro) allRecords else allRecords.take(3))
+    }
 
     var usePattern by remember { mutableStateOf(prefs.isPatternLockEnabled) }
     var invisiblePath by remember { mutableStateOf(prefs.isInvisiblePatternEnabled) }
@@ -1081,7 +1266,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 4: Notification Content Shield
+        // Card 4: Notification Content Shield (Pro)
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -1091,7 +1276,13 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Notification Content Shield", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Notification Content Shield", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                if (!isPro) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("PRO", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFBBF24))
+                                }
+                            }
                             Text(
                                 "Hides message previews from locked apps so friends cannot peek at incoming chats.",
                                 fontSize = 13.sp,
@@ -1099,9 +1290,11 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                             )
                         }
                         Switch(
-                            checked = shieldEnabled && hasNotifAccess,
+                            checked = shieldEnabled && hasNotifAccess && isPro,
                             onCheckedChange = { wantEnable ->
-                                if (wantEnable && !hasNotifAccess) {
+                                if (wantEnable && !isPro) {
+                                    onRequestPro()
+                                } else if (wantEnable && !hasNotifAccess) {
                                     context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                                 } else {
                                     prefs.isNotificationShieldEnabled = wantEnable
@@ -1113,7 +1306,8 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                     if (!hasNotifAccess) {
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(onClick = {
-                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            if (!isPro) onRequestPro()
+                            else context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         }) {
                             Text("Grant Notification Access")
                         }
@@ -1122,7 +1316,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        // Card 5: Calculator Disguise Icon
+        // Card 5: Calculator Disguise Icon (Pro)
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -1133,7 +1327,13 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Disguise App as Calculator", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Disguise App as Calculator", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            if (!isPro) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("PRO", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFBBF24))
+                            }
+                        }
                         Text(
                             "Changes LockZone's icon and name in your app drawer to 'Calculator'.",
                             fontSize = 13.sp,
@@ -1143,16 +1343,20 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                     Switch(
                         checked = calcDisguised,
                         onCheckedChange = { enable ->
-                            calcDisguised = enable
-                            prefs.isCalculatorDisguised = enable
-                            applyCalculatorDisguise(context, enable)
+                            if (enable && !isPro) {
+                                onRequestPro()
+                            } else {
+                                calcDisguised = enable
+                                prefs.isCalculatorDisguised = enable
+                                applyCalculatorDisguise(context, enable)
+                            }
                         }
                     )
                 }
             }
         }
 
-        // Card 6: Decoy / Kid-Safe Profile
+        // Card 6: Decoy / Kid-Safe Profile (Pro)
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -1162,7 +1366,13 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Decoy / Kid-Safe PIN", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Decoy / Kid-Safe PIN", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                if (!isPro) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("PRO", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFBBF24))
+                                }
+                            }
                             Text(
                                 "Entering this secondary PIN opens a restricted Kid-Safe launcher with only Starred apps.",
                                 fontSize = 13.sp,
@@ -1185,6 +1395,10 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Button(onClick = {
+                            if (!isPro) {
+                                onRequestPro()
+                                return@Button
+                            }
                             when {
                                 decoyInput.length != 4 -> decoyMsg = "Enter 4 digits"
                                 prefs.verifyMasterPin(decoyInput) -> decoyMsg = "Must differ from Master PIN"
@@ -1208,7 +1422,8 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = {
-                            context.startActivity(Intent(context, SafeSpaceActivity::class.java))
+                            if (!isPro) onRequestPro()
+                            else context.startActivity(Intent(context, SafeSpaceActivity::class.java))
                         }) {
                             Text("Launch Kid-Safe Space Now")
                         }
@@ -1275,14 +1490,14 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "Intruder Logs (${records.size})",
+                    text = if (isPro) "Intruder Logs (${visibleRecords.size})" else "Intruder Logs (${visibleRecords.size}/${allRecords.size})",
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp
                 )
-                if (records.isNotEmpty()) {
+                if (visibleRecords.isNotEmpty()) {
                     TextButton(onClick = {
                         IntruderVault.clearAll(context)
-                        records = emptyList()
+                        visibleRecords = emptyList()
                     }) {
                         Text("Clear All", color = Color(0xFFF87171))
                     }
@@ -1290,7 +1505,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
             }
         }
 
-        if (records.isEmpty()) {
+        if (visibleRecords.isEmpty()) {
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Text(
@@ -1301,7 +1516,7 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                 }
             }
         } else {
-            items(records, key = { it.file.absolutePath }) { rec ->
+            items(visibleRecords, key = { it.file.absolutePath }) { rec ->
                 val bitmap = remember(rec.file.absolutePath) {
                     BitmapFactory.decodeFile(rec.file.absolutePath)?.asImageBitmap()
                 }
@@ -1329,7 +1544,8 @@ fun SecurityVaultTab(prefs: LockPrefs) {
                         }
                         IconButton(onClick = {
                             IntruderVault.deleteRecord(rec)
-                            records = IntruderVault.listRecords(context)
+                            val updated = IntruderVault.listRecords(context)
+                            visibleRecords = if (isPro) updated else updated.take(3)
                         }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete log")
                         }
